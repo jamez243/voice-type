@@ -6,7 +6,7 @@ It can run fully on your own PC with a local speech model. It shows its status i
 
 ## Install
 
-1. Run `Voice Type_1.0.0_x64-setup.exe`. It installs for your user only and needs no administrator rights.
+1. Download `VoiceType_1.0.0_x64-setup.exe` from the [release page](https://github.com/jamez243/voice-type/releases) and run it. It installs for your user only and needs no administrator rights.
 2. The installer is not signed, so Windows SmartScreen may warn you. Compare its SHA-256 with the one on the release page, then choose **More info** and **Run anyway**.
 3. Settings opens the first time. After that, Voice Type starts hidden in the tray.
 
