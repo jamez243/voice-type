@@ -153,6 +153,7 @@ where
         if self.session.is_some() {
             self.finish();
         }
+        let began = Instant::now();
         let config = self.config.lock().unwrap_or_else(|err| err.into_inner()).clone();
         self.capture_target();
         let browser = crate::speech::find_browser().is_some();
@@ -176,6 +177,7 @@ where
         } else {
             Some(device.as_str())
         };
+        let before_mic = began.elapsed().as_millis();
         let started = match choice.kind {
             EngineKind::Bridge => {
                 BridgeServer::start(&speech_language_tag(&language), true, &device).map(|bridge| {
@@ -226,9 +228,10 @@ where
         };
         let opened = parts.opened.clone();
         crate::log::info(format!(
-            "engine start {:?} {:?}",
+            "engine start {:?} {:?}, {} ms ({before_mic} ms before the microphone)",
             choice.kind,
-            gesture
+            gesture,
+            began.elapsed().as_millis()
         ));
         self.session = Some(Session {
             kind: choice.kind,
@@ -749,11 +752,23 @@ fn cleaned(session: &Session, transcript: &str) -> String {
     }
 }
 
-fn finish_local(session: &mut Session) -> Result<Finished, String> {
+/// Stops the microphone and returns the recording. A silent one stops here:
+/// a speech model needs about a second per ten to find that nothing was said.
+fn recorded(session: &mut Session) -> Result<Vec<u8>, String> {
     let wav = match session.mic.take() {
         Some(mic) => mic.stop()?,
         None => Vec::new(),
     };
+    let (secs, peak) = crate::audio::length_and_peak(&wav);
+    crate::log::info(format!("recorded {secs:.1} s, peak {:.0} dB", 20.0 * peak.max(0.000_01).log10()));
+    if secs > 0.0 && crate::audio::is_silent(peak) {
+        return Err("The microphone picked up no sound. Check that it isn't muted.".into());
+    }
+    Ok(wav)
+}
+
+fn finish_local(session: &mut Session) -> Result<Finished, String> {
+    let wav = recorded(session)?;
     let transcript = transcribe_local(
         &session.format_endpoint,
         &session.asr_model,
@@ -771,10 +786,7 @@ fn finish_local(session: &mut Session) -> Result<Finished, String> {
 }
 
 fn finish_gemini(session: &mut Session) -> Result<Finished, String> {
-    let wav = match session.mic.take() {
-        Some(mic) => mic.stop()?,
-        None => Vec::new(),
-    };
+    let wav = recorded(session)?;
     let transcript = transcribe_gemini(&session.gemini_key, &session.language, &wav)?;
     let text = cleaned(session, &transcript);
     let insert = if session.auto_insert && !session.smart_format && !text.trim().is_empty() {
@@ -867,7 +879,7 @@ mod tests {
 
     #[test]
     fn failed_start_and_repeated_errors_leave_the_engine_idle() {
-        let config = Arc::new(Mutex::new(AppConfig::default()));
+        let config = Arc::new(Mutex::new(AppConfig { lower_other_app_audio: false, ..AppConfig::default() }));
         let targets = Arc::new(Mutex::new(TargetState::default()));
         let mut runtime = Runtime::new(config, targets, |_| {});
         assert!(runtime.is_idle());
@@ -987,7 +999,7 @@ mod tests {
     fn recorded_events(command: DictationCommand, interim: &str) -> Vec<EngineEvent> {
         let bridge = BridgeServer::start_on(0, 0, "en-US", false, "").expect("bridge");
         let events = std::cell::RefCell::new(Vec::new());
-        let config = Arc::new(Mutex::new(AppConfig::default()));
+        let config = Arc::new(Mutex::new(AppConfig { lower_other_app_audio: false, ..AppConfig::default() }));
         let targets = Arc::new(Mutex::new(TargetState::default()));
         let mut runtime = Runtime::new(config, targets, |event| events.borrow_mut().push(event));
         runtime.session = Some(bridge_session(bridge, interim, false));

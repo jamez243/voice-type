@@ -315,18 +315,28 @@ fn with_keys(mut config: AppConfig, change: fn(&str) -> String) -> AppConfig {
     config
 }
 
-/// Encrypts keys that an older version saved as plain text.
+/// Encrypts keys that an older version saved as plain text. The old file is
+/// replaced only after the new one has been read back with the same settings.
 pub fn protect_saved_keys(path: &Path, config: &AppConfig) -> Result<bool, String> {
-    let saved = fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<AppConfig>(&text).ok());
-    let plain = saved.is_some_and(|saved| {
-        [saved.optional_gemini_key, saved.smart_format_api_key].iter().any(|key| crate::secret::is_plain(key))
-    });
-    if plain {
-        save_to(path, config)?;
+    if !has_plain_key(path) {
+        return Ok(false);
     }
-    Ok(plain)
+    let checked = path.with_extension("check.json");
+    save_to(&checked, config)?;
+    if has_plain_key(&checked) || load_from(&checked) != *config {
+        let _ = fs::remove_file(&checked);
+        return Err("Encrypted API keys did not read back correctly, so the settings file was left as it was".into());
+    }
+    fs::rename(&checked, path).map_err(|err| format!("Could not save settings: {err}"))?;
+    Ok(true)
 }
 
+fn has_plain_key(path: &Path) -> bool {
+    let saved = fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<AppConfig>(&text).ok());
+    saved.is_some_and(|saved| {
+        [saved.optional_gemini_key, saved.smart_format_api_key].iter().any(|key| crate::secret::is_plain(key))
+    })
+}
 pub fn save(config: &AppConfig) -> Result<(), String> {
     save_to(&config_path(), config)
 }
@@ -464,7 +474,13 @@ mod tests {
         fs::write(&path, r#"{"smartFormatApiKey":"plain-local","optionalGeminiKey":"plain-gemini"}"#).unwrap();
         let config = load_from(&path);
         assert_eq!(config.smart_format_api_key, "plain-local");
+        // Settings that would not come back the same leave the old file alone.
+        let mut odd = config.clone();
+        odd.smart_format_model = " padded ".into();
+        assert!(protect_saved_keys(&path, &odd).is_err());
+        assert!(fs::read_to_string(&path).unwrap().contains("plain-local"));
         assert_eq!(protect_saved_keys(&path, &config), Ok(true));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("plain-local") && !text.contains("plain-gemini"));
         assert_eq!(load_from(&path), config);

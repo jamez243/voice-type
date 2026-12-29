@@ -11,8 +11,25 @@ use std::sync::Mutex;
 #[cfg(target_os = "windows")]
 use std::thread;
 use std::thread::JoinHandle;
-#[cfg(target_os = "windows")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Windows can hang for good while it opens or closes a microphone. Waiting
+/// longer than this would stop dictation until a restart.
+const PATIENCE: Duration = Duration::from_secs(5);
+const STUCK: &str = "The microphone did not respond. If this keeps happening, restart Windows.";
+
+/// The thread's result, or None if it is still busy after `patience`. It is
+/// then left alone and ends by itself once Windows answers.
+fn join_within<T>(thread: JoinHandle<T>, patience: Duration) -> Option<std::thread::Result<T>> {
+    let until = Instant::now() + patience;
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(thread.join())
+}
 
 pub struct MicCapture {
     stop: Arc<AtomicBool>,
@@ -45,8 +62,8 @@ impl MicCapture {
     pub fn stop(mut self) -> Result<Vec<u8>, String> {
         self.stop.store(true, Ordering::Relaxed);
         match self.thread.take() {
-            Some(thread) => thread
-                .join()
+            Some(thread) => join_within(thread, PATIENCE)
+                .ok_or_else(|| STUCK.to_string())?
                 .map_err(|_| "Microphone thread stopped unexpectedly.".to_string())?,
             None => Err("Microphone capture is available on Windows.".into()),
         }
@@ -55,10 +72,9 @@ impl MicCapture {
 
 impl Drop for MicCapture {
     fn drop(&mut self) {
+        // The thread closes the microphone by itself. Nothing needs to wait for it.
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.thread.take();
     }
 }
 
@@ -106,10 +122,9 @@ impl MicMeter {
 
 impl Drop for MicMeter {
     fn drop(&mut self) {
+        // The thread closes the microphone by itself. Nothing needs to wait for it.
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.thread.take();
     }
 }
 
@@ -293,7 +308,7 @@ fn start_windows(device_name: Option<&str>) -> Result<MicCapture, String> {
         let recorded = samples.lock().unwrap_or_else(|err| err.into_inner()).clone();
         Ok(encode_wav_f32_mono(sample_rate, &recorded))
     });
-    match ready_rx.recv_timeout(Duration::from_secs(5)) {
+    match ready_rx.recv_timeout(PATIENCE) {
         Ok(Ok(opened)) => Ok(MicCapture {
             stop,
             thread: Some(thread),
@@ -306,8 +321,7 @@ fn start_windows(device_name: Option<&str>) -> Result<MicCapture, String> {
         }
         Err(_) => {
             stop.store(true, Ordering::Relaxed);
-            let _ = thread.join();
-            Err("Microphone did not start.".into())
+            Err(STUCK.into())
         }
     }
 }
@@ -385,6 +399,16 @@ fn push_frames(samples: &Mutex<Vec<f32>>, data: &[f32], channels: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_microphone_thread_does_not_hold_up_the_app() {
+        let began = Instant::now();
+        let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(20)));
+        assert!(join_within(stuck, Duration::from_millis(50)).is_none());
+        assert!(began.elapsed() < Duration::from_secs(5));
+        let done = std::thread::spawn(|| 7);
+        assert_eq!(join_within(done, PATIENCE).unwrap().unwrap(), 7);
+    }
 
     #[test]
     fn device_names_are_sorted_and_deduplicated() {

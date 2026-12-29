@@ -96,16 +96,20 @@ impl Keeper {
 /// Starts the thread. A message on the returned channel makes it read the
 /// settings at once.
 pub fn spawn(config: Arc<Mutex<AppConfig>>) -> Sender<()> {
+    spawn_with(config, crate::platform::session_locked)
+}
+
+fn spawn_with(config: Arc<Mutex<AppConfig>>, locked: fn() -> bool) -> Sender<()> {
     let (changed, inbox) = channel();
-    std::thread::spawn(move || run(&config, &inbox));
+    std::thread::spawn(move || run(&config, &inbox, locked));
     changed
 }
 
-fn run(config: &Mutex<AppConfig>, inbox: &Receiver<()>) {
+fn run(config: &Mutex<AppConfig>, inbox: &Receiver<()>, session_locked: fn() -> bool) {
     let mut keeper = Keeper::new(Instant::now());
     loop {
         let target = target(&config.lock().unwrap_or_else(|err| err.into_inner()));
-        let locked = target.is_some() && crate::platform::session_locked();
+        let locked = target.is_some() && session_locked();
         let used = target.as_ref().and_then(|target| speech::last_use(&target.endpoint, &target.model));
         keeper.step(Instant::now(), target, locked, used, |target| {
             speech::load(&target.endpoint, &target.model, &target.api_key)
@@ -226,7 +230,7 @@ mod tests {
         settings.voice_mode = VoiceMode::LocalUnsloth;
         settings.smart_format_endpoint = format!("http://{}/v1", server.server_addr());
         let config = Arc::new(Mutex::new(settings));
-        let changed = spawn(config.clone());
+        let changed = spawn_with(config.clone(), || false);
         assert!(server.recv_timeout(Duration::from_millis(300)).unwrap().is_none());
         config.lock().unwrap().keep_speech_model_loaded = true;
         changed.send(()).unwrap();

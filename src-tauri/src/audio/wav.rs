@@ -38,9 +38,44 @@ pub fn encode_wav_pcm16(sample_rate: u32, channels: u16, pcm: &[u8]) -> Vec<u8> 
     out
 }
 
+/// Below this peak (about -60 dB) a recording holds no speech at any normal
+/// microphone level. A muted microphone gives zeros or close to it.
+const SILENT_PEAK: f32 = 0.001;
+
+/// The length in seconds and the loudest sample (0 to 1) of a WAV from here.
+pub fn length_and_peak(wav: &[u8]) -> (f32, f32) {
+    let Some(pcm) = wav.get(44..) else {
+        return (0.0, 0.0);
+    };
+    let bytes_per_second = u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]).max(1);
+    let peak = pcm
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    (pcm.len() as f32 / bytes_per_second as f32, f32::from(peak) / 32_768.0)
+}
+
+pub fn is_silent(peak: f32) -> bool {
+    peak < SILENT_PEAK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_muted_recording_is_silent_and_a_quiet_voice_is_not() {
+        let (secs, peak) = length_and_peak(&encode_wav_f32_mono(16_000, &[0.0; 32_000]));
+        assert_eq!((secs, peak), (2.0, 0.0));
+        assert!(is_silent(peak));
+        let mut quiet = vec![0.0; 16_000];
+        quiet[9_000] = -0.005;
+        let (secs, peak) = length_and_peak(&encode_wav_f32_mono(16_000, &quiet));
+        assert_eq!(secs, 1.0);
+        assert!(!is_silent(peak) && peak < 0.006);
+        assert_eq!(length_and_peak(&[]), (0.0, 0.0));
+    }
 
     #[test]
     fn wav_header_is_mono_pcm16() {
