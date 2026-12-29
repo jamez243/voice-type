@@ -1,0 +1,22 @@
+{
+  "name": "voice-typer",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Voice Type — multilingual dictation for Windows",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "tauri": "tauri",
+    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "typescript": "5.6.3",
+    "vite": "6.4.6"
+  }
+}
