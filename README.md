@@ -4,6 +4,8 @@ Voice Type types what you say into any Windows app. Hold a shortcut, talk, and l
 
 It can run fully on your own PC with a local speech model. It shows its status in [Smooth](#smooth) or in Windows notifications.
 
+![The Dictation settings: a shortcut to hold, a shortcut to tap, and switches for other apps' audio, starting with Windows and the status display](docs/settings-dictation.png)
+
 ## Install
 
 1. Download `VoiceType_1.0.0_x64-setup.exe` from the [release page](https://github.com/jamez243/voice-type/releases) and run it. It installs for your user only and needs no administrator rights.
@@ -29,6 +31,8 @@ To install without any window, run the installer with `/S`. That leaves "Start w
 | **Windows speech (online)** | **Online speech recognition** turned on in Windows' privacy settings | Microsoft |
 
 ### Local speech
+
+![The Voice settings with the Local engine and the Parakeet speech model chosen](docs/settings-voice.png)
 
 1. Install [Unsloth Studio](https://unsloth.ai) and download a speech model there. `qwen3-asr-0.6b` is the default. Parakeet (`audiocpp-parakeet-tdt-0.6b-v3`) was faster in our tests and covers 25 European languages, which it detects itself.
 2. In Voice Type, choose **Local (Unsloth)** and pick the model.
