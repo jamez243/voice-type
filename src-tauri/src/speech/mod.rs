@@ -3,27 +3,26 @@ mod browser;
 mod gemini;
 mod local;
 mod offline;
-
-use crate::config::VoiceMode;
+mod online;
 
 pub use bridge::{BridgeEvent, BridgeServer};
 pub use browser::find_browser;
-pub use gemini::transcribe_gemini;
+pub use gemini::DEFAULT_GEMINI_MODEL;
 pub use local::{last_use, list_asr_models, load, preload, transcribe_local, Load, DEFAULT_ASR_MODEL};
 pub use offline::OfflineRecognizer;
+pub use online::transcribe_online;
 
+use crate::services;
+
+/// How a service gets the speech.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineKind {
     Bridge,
-    Gemini,
     Offline,
+    /// Unsloth Studio, which can also load a model ahead of time.
     Local,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineChoice {
-    pub kind: EngineKind,
-    pub note: Option<String>,
+    /// Any other server, wherever it is.
+    Online,
 }
 
 pub fn speech_language_tag(code: &str) -> String {
@@ -34,61 +33,27 @@ pub fn speech_language_tag(code: &str) -> String {
     }
 }
 
-pub fn select_engine(mode: VoiceMode, has_key: bool, browser_available: bool) -> EngineChoice {
-    match mode {
-        VoiceMode::GeminiAudio if has_key => EngineChoice {
-            kind: EngineKind::Gemini,
-            note: None,
-        },
-        VoiceMode::GeminiAudio => {
-            let note = Some(
-                "Gemini key missing, so Voice Type is using the multilingual speech engine."
-                    .to_string(),
-            );
-            if browser_available {
-                EngineChoice {
-                    kind: EngineKind::Bridge,
-                    note,
-                }
-            } else {
-                EngineChoice {
-                    kind: EngineKind::Offline,
-                    note: Some(
-                        "Gemini key missing and no browser was found, so Voice Type is using Windows speech, which is an online Microsoft service."
-                            .to_string(),
-                    ),
-                }
-            }
-        }
-        VoiceMode::Offline => EngineChoice {
-            kind: EngineKind::Offline,
-            note: None,
-        },
-        VoiceMode::LocalUnsloth => EngineChoice {
-            kind: EngineKind::Local,
-            note: None,
-        },
-        VoiceMode::Multilingual if browser_available => EngineChoice {
-            kind: EngineKind::Bridge,
-            note: None,
-        },
-        VoiceMode::Multilingual => EngineChoice {
-            kind: EngineKind::Offline,
-            note: Some(
-                "Chrome or Edge was not found, so Voice Type is using Windows speech, which is an online Microsoft service."
-                    .to_string(),
-            ),
-        },
+/// Never swaps one service for another: that could send speech elsewhere.
+pub fn engine_kind(service: &str) -> EngineKind {
+    match service {
+        services::BROWSER => EngineKind::Bridge,
+        services::WINDOWS => EngineKind::Offline,
+        services::UNSLOTH => EngineKind::Local,
+        _ => EngineKind::Online,
     }
 }
 
-pub fn listening_status(language: &str, kind: EngineKind, mode_label: &str) -> String {
-    let engine = match kind {
-        EngineKind::Bridge => "",
-        EngineKind::Gemini => ", Gemini",
-        EngineKind::Offline => ", Windows speech",
-        EngineKind::Local => ", local",
-    };
+/// The service as the status line shows it.
+pub fn engine_note(service: &str) -> String {
+    match engine_kind(service) {
+        EngineKind::Bridge => String::new(),
+        EngineKind::Local => ", local".into(),
+        EngineKind::Offline | EngineKind::Online => format!(", {}", services::name(service)),
+    }
+}
+
+pub fn listening_status(language: &str, service: &str, mode_label: &str) -> String {
+    let engine = engine_note(service);
     match mode_label {
         "hands-free" => format!("Listening hands-free ({language}{engine}) — tap again to stop"),
         "toggle" => format!("Listening ({language}{engine}) — tap again to stop"),
@@ -108,45 +73,11 @@ mod tests {
     }
 
     #[test]
-    fn engine_selection_matches_the_reference_pipeline() {
-        assert_eq!(
-            select_engine(VoiceMode::GeminiAudio, true, true).kind,
-            EngineKind::Gemini
-        );
-        assert_eq!(
-            select_engine(VoiceMode::GeminiAudio, false, true).kind,
-            EngineKind::Bridge
-        );
-        assert_eq!(
-            select_engine(VoiceMode::GeminiAudio, false, false).kind,
-            EngineKind::Offline
-        );
-        assert_eq!(
-            select_engine(VoiceMode::Multilingual, false, true).kind,
-            EngineKind::Bridge
-        );
-        assert_eq!(
-            select_engine(VoiceMode::Multilingual, true, false).kind,
-            EngineKind::Offline
-        );
-        assert_eq!(
-            select_engine(VoiceMode::Offline, true, true).kind,
-            EngineKind::Offline
-        );
-        assert_eq!(
-            select_engine(VoiceMode::LocalUnsloth, false, false).kind,
-            EngineKind::Local
-        );
-    }
-
-    #[test]
-    fn status_mentions_the_gesture() {
-        let hold = listening_status("en-US", EngineKind::Bridge, "hold");
-        assert!(hold.contains("release"));
-        let hands = listening_status("hi-Latn", EngineKind::Gemini, "hands-free");
-        assert!(hands.contains("hands-free"));
-        assert!(hands.contains("Gemini"));
-        let local = listening_status("en-US", EngineKind::Local, "hold");
-        assert!(local.contains("local"));
+    fn status_mentions_the_gesture_and_the_service() {
+        assert_eq!(listening_status("en-US", services::BROWSER, "hold"), "Listening (en-US) — release to insert");
+        let hands = listening_status("hi-Latn", services::GOOGLE, "hands-free");
+        assert!(hands.contains("hands-free") && hands.contains("Gemini"));
+        assert!(listening_status("en-US", services::UNSLOTH, "hold").contains("local"));
+        assert!(listening_status("en-US", services::WINDOWS, "toggle").contains("Windows speech"));
     }
 }

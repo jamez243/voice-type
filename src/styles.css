@@ -10,6 +10,7 @@
   --accent-2: #8b93f8;
   --green: #1f9d72;
   --danger: #e15b74;
+  --leaves: #e8b45a;
   --pill: #232536;
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
   font-family: "Segoe UI", system-ui, sans-serif;
@@ -208,7 +209,14 @@ button { cursor: pointer; }
 .form-error { color: #ffb4c0; min-height: 1.2rem; overflow-wrap: anywhere; }
 .footer-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; padding-top: 0.4rem; }
 .stack { display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; }
-.select { appearance: none; }
+.select {
+  appearance: none;
+  padding-right: 2.1rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: right 1.1rem center, right 0.8rem center;
+  background-size: 0.32rem 0.32rem;
+  background-repeat: no-repeat;
+}
 
 @media (max-width: 720px) {
   .row, .subrow { grid-template-columns: minmax(0, 1fr); }
@@ -224,7 +232,7 @@ button { cursor: pointer; }
   min-width: 0;
 }
 .mic-controls .select { width: min(16rem, 46vw); }
-.refresh-btn { min-height: 2.4rem; padding: 0.35rem 0.75rem; }
+.refresh-btn { min-height: 2.4rem; padding: 0.35rem 0.75rem; flex: none; white-space: nowrap; }
 .mic-note { padding: 0.35rem 0 0.7rem; }
 
 @media (max-width: 720px) {
@@ -235,3 +243,13 @@ button { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+.service { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.85rem 0; border-bottom: 1px solid var(--line); }
+.service p { margin: 0; }
+.service .form-error { min-height: 0; font-size: 0.85rem; }
+.service .stack .mic-controls .select { width: auto; flex: 1; }
+.place { color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.place.leaves { color: var(--leaves); }
+.seconds { width: 6rem; }
+label.row .row-title, label.row .row-sub { display: block; }
+.select optgroup, .select option { background: #12131c; }

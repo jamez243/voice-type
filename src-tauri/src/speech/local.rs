@@ -66,7 +66,7 @@ pub fn should_retry_without_language(status: u16, body: &str) -> bool {
 }
 
 pub fn list_asr_models(endpoint: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let client = client(Duration::from_secs(8))?;
+    let client = client(endpoint, Duration::from_secs(8))?;
     let mut request = client.get(models_url(endpoint));
     if !api_key.trim().is_empty() {
         request = request.bearer_auth(api_key.trim());
@@ -127,7 +127,7 @@ pub fn last_use(endpoint: &str, model: &str) -> Option<Instant> {
 pub fn load(endpoint: &str, model: &str, api_key: &str) -> Option<Load> {
     let url = load_url(endpoint)?;
     // Unsloth cancels the load if this request goes away, so wait as long as for speech.
-    let Ok(client) = client(TIMEOUT) else {
+    let Ok(client) = client(endpoint, TIMEOUT) else {
         return Some(Load::NoAnswer);
     };
     let mut request = client.post(url).json(&serde_json::json!({ "model": model.trim() }));
@@ -201,7 +201,7 @@ fn post_transcription(
     language: Option<&str>,
     wav: &[u8],
 ) -> Result<String, Failure> {
-    let client = client(TIMEOUT).map_err(Failure::Message)?;
+    let client = client(endpoint, TIMEOUT).map_err(Failure::Message)?;
     let file = reqwest::blocking::multipart::Part::bytes(wav.to_vec())
         .file_name("dictation.wav")
         .mime_str("audio/wav")
@@ -235,20 +235,12 @@ fn post_transcription(
     })
 }
 
-fn client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|err| err.to_string())
+fn client(endpoint: &str, timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    crate::services::client(endpoint, timeout).map_err(|err| err.to_string())
 }
 
 fn trim_endpoint(endpoint: &str) -> String {
-    let trimmed = endpoint.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        crate::format::DEFAULT_ENDPOINT.to_string()
-    } else {
-        trimmed.to_string()
-    }
+    endpoint.trim().trim_end_matches('/').to_string()
 }
 
 fn error_detail(body: &str) -> String {

@@ -113,7 +113,10 @@ pub fn error_toast(detail: &str) -> ToastMessage {
 /// One short line. Never includes transcript text or secrets.
 pub fn short_error_body(detail: &str) -> &'static str {
     let lower = detail.to_ascii_lowercase();
-    if lower.contains("no transcript")
+    if lower.contains("in settings") {
+        "Check the settings"
+    } else if lower.contains("no transcript")
+        || lower.contains("held no text")
         || lower.contains("no speech")
         || lower.contains("nothing to insert")
     {
@@ -618,6 +621,8 @@ mod tests {
         assert_eq!(short_error_body("The local speech server returned no transcript."), "No transcript");
         assert_eq!(short_error_body("Could not open the clipboard."), "Paste failed");
         assert_eq!(short_error_body("engine exploded"), "Dictation failed");
+        assert_eq!(short_error_body("Groq needs an API key in Settings"), "Check the settings");
+        assert_eq!(short_error_body("Groq: the answer held no text."), "No transcript");
         let toast = error_toast("Typed: a very long transcript that must not appear");
         assert_eq!(toast.body, "Paste failed");
         assert!(!toast.body.contains("transcript"));

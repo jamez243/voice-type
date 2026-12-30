@@ -1,59 +1,11 @@
 use crate::hotkey::{Binding, Timing};
 use crate::languages::is_well_formed_tag;
+use crate::services::{self, Choice};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum VoiceMode {
-    #[default]
-    Multilingual,
-    Offline,
-    GeminiAudio,
-    LocalUnsloth,
-}
-
-impl VoiceMode {
-    pub fn parse(value: &str) -> Self {
-        if value.eq_ignore_ascii_case("offline") {
-            Self::Offline
-        } else if value.eq_ignore_ascii_case("geminiaudio") || value.eq_ignore_ascii_case("gemini") {
-            Self::GeminiAudio
-        } else if value.eq_ignore_ascii_case("localunsloth")
-            || value.eq_ignore_ascii_case("local")
-            || value.eq_ignore_ascii_case("unsloth")
-        {
-            Self::LocalUnsloth
-        } else {
-            Self::Multilingual
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Multilingual => "Multilingual",
-            Self::Offline => "Offline",
-            Self::GeminiAudio => "GeminiAudio",
-            Self::LocalUnsloth => "LocalUnsloth",
-        }
-    }
-}
-
-fn serialize_mode<S>(mode: &VoiceMode, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(mode.as_str())
-}
-
-fn deserialize_mode<'de, D>(deserializer: D) -> Result<VoiceMode, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = String::deserialize(deserializer)?;
-    Ok(VoiceMode::parse(&value))
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatusIndicator {
@@ -98,8 +50,11 @@ where
     Ok(StatusIndicator::parse(&value))
 }
 
-fn default_mode() -> VoiceMode {
-    VoiceMode::Multilingual
+fn default_speech() -> Choice {
+    Choice::of(services::BROWSER)
+}
+fn default_cleanup() -> Choice {
+    Choice::of(services::RULES)
 }
 fn default_language() -> String {
     "en-US".to_string()
@@ -122,26 +77,23 @@ fn default_double() -> u64 {
     400
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
-    #[serde(
-        serialize_with = "serialize_mode",
-        deserialize_with = "deserialize_mode",
-        default = "default_mode"
-    )]
-    pub voice_mode: VoiceMode,
+    /// Who turns speech into text.
+    #[serde(default = "default_speech")]
+    pub speech: Choice,
+    /// Who cleans the text up: no one, the built-in rules, or a model.
+    #[serde(default = "default_cleanup")]
+    pub cleanup: Choice,
+    /// The longest a dictation waits for a cleanup model. S1-mini has its own limit.
+    #[serde(default = "default_cleanup_limit")]
+    pub cleanup_timeout_secs: u64,
     #[serde(default = "default_language")]
     pub voice_language: String,
     #[serde(default = "default_true")]
     pub auto_insert_into_app: bool,
-    #[serde(default = "default_true")]
-    pub rambler_cleanup_enabled: bool,
-    /// Cleanup with "S1-mini" by "Superwhisper". Smart formatting rests while on.
-    #[serde(default)]
-    pub s1_mini_enabled: bool,
-    #[serde(default)]
-    pub optional_gemini_key: String,
+
     #[serde(default = "default_global")]
     pub global_hotkey: Binding,
     #[serde(default = "default_single")]
@@ -155,18 +107,7 @@ pub struct AppConfig {
     /// Empty means the system default input device.
     #[serde(default)]
     pub microphone_device: String,
-    #[serde(default)]
-    pub smart_formatting_enabled: bool,
-    #[serde(default = "default_llm_endpoint")]
-    pub smart_format_endpoint: String,
-    #[serde(default = "default_llm_model")]
-    pub smart_format_model: String,
-    #[serde(default)]
-    pub smart_format_api_key: String,
-    #[serde(default = "default_format_timeout")]
-    pub smart_format_timeout_secs: u64,
-    #[serde(default = "default_asr_model")]
-    pub local_asr_model: String,
+
     /// Asks Unsloth Studio every few minutes to keep the speech model loaded.
     #[serde(default)]
     pub keep_speech_model_loaded: bool,
@@ -184,40 +125,24 @@ pub struct AppConfig {
     pub status_indicator: StatusIndicator,
 }
 
-fn default_llm_endpoint() -> String {
-    crate::format::DEFAULT_ENDPOINT.to_string()
-}
-fn default_llm_model() -> String {
-    crate::format::DEFAULT_MODEL.to_string()
-}
-fn default_format_timeout() -> u64 {
-    crate::format::DEFAULT_TIMEOUT_SECS
-}
-fn default_asr_model() -> String {
-    crate::speech::DEFAULT_ASR_MODEL.to_string()
+fn default_cleanup_limit() -> u64 {
+    crate::ask::DEFAULT_LIMIT_SECS
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            voice_mode: default_mode(),
+            speech: default_speech(),
+            cleanup: default_cleanup(),
+            cleanup_timeout_secs: default_cleanup_limit(),
             voice_language: default_language(),
             auto_insert_into_app: default_true(),
-            rambler_cleanup_enabled: default_true(),
-            s1_mini_enabled: false,
-            optional_gemini_key: String::new(),
             global_hotkey: Binding::ctrl_shift_space(),
             single_tap_hotkey: default_single(),
             lower_other_app_audio: default_true(),
             hold_threshold_ms: default_hold(),
             double_tap_window_ms: default_double(),
             microphone_device: String::new(),
-            smart_formatting_enabled: false,
-            smart_format_endpoint: default_llm_endpoint(),
-            smart_format_model: default_llm_model(),
-            smart_format_api_key: String::new(),
-            smart_format_timeout_secs: default_format_timeout(),
-            local_asr_model: default_asr_model(),
             keep_speech_model_loaded: false,
             settings_shown: false,
             start_with_windows: false,
@@ -233,34 +158,11 @@ impl AppConfig {
             double_tap_window_ms: self.double_tap_window_ms,
         }
     }
-
-    /// S1-mini lays out lists itself, so the two never run on the same text.
-    pub fn smart_formatting_active(&self) -> bool {
-        self.smart_formatting_enabled && !self.s1_mini_enabled
-    }
-
-    pub fn has_gemini_key(&self) -> bool {
-        !self.optional_gemini_key.trim().is_empty()
-    }
 }
 
 pub fn normalize(mut config: AppConfig) -> Result<AppConfig, String> {
-    config.optional_gemini_key = config.optional_gemini_key.trim().to_string();
     config.microphone_device = config.microphone_device.trim().to_string();
-    config.smart_format_endpoint = config.smart_format_endpoint.trim().trim_end_matches('/').to_string();
-    if config.smart_format_endpoint.is_empty() {
-        config.smart_format_endpoint = default_llm_endpoint();
-    }
-    config.smart_format_model = config.smart_format_model.trim().to_string();
-    if config.smart_format_model.is_empty() {
-        config.smart_format_model = default_llm_model();
-    }
-    config.smart_format_api_key = config.smart_format_api_key.trim().to_string();
-    config.smart_format_timeout_secs = config.smart_format_timeout_secs.clamp(5, 120);
-    config.local_asr_model = config.local_asr_model.trim().to_string();
-    if config.local_asr_model.is_empty() {
-        config.local_asr_model = default_asr_model();
-    }
+    config.cleanup_timeout_secs = config.cleanup_timeout_secs.clamp(2, 30);
     config.voice_language = config.voice_language.trim().to_string();
     if config.voice_language.is_empty() {
         config.voice_language = default_language();
@@ -299,43 +201,134 @@ pub fn load() -> AppConfig {
 }
 
 pub fn load_from(path: &Path) -> AppConfig {
-    let Ok(text) = fs::read_to_string(path) else {
-        return AppConfig::default();
-    };
-    match serde_json::from_str::<AppConfig>(&text) {
-        Ok(config) => normalize(with_keys(config, crate::secret::open)).unwrap_or_else(|_| AppConfig::default()),
-        Err(_) => AppConfig::default(),
+    read(path).map(with_services).and_then(|saved| serde_json::from_value::<AppConfig>(saved).ok())
+        .and_then(|config| normalize(with_keys(config, crate::secret::open)).ok())
+        .unwrap_or_default()
+}
+
+fn read(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// Settings from before the two service menus.
+fn is_old(saved: &Value) -> bool {
+    saved.is_object() && saved.get("speech").is_none() && saved.get("cleanup").is_none()
+}
+
+/// Turns the old engine, switches and shared local server into the two choices.
+/// The keys move as they are, encrypted or not.
+fn with_services(mut saved: Value) -> Value {
+    if !is_old(&saved) {
+        return saved;
     }
+    let text = |name: &str| saved[name].as_str().unwrap_or("").trim().to_string();
+    let on = |name: &str, usual: bool| saved[name].as_bool().unwrap_or(usual);
+    let mode = text("voiceMode").to_lowercase();
+    let speech = match mode.as_str() {
+        "offline" => services::WINDOWS,
+        "geminiaudio" | "gemini" => services::GOOGLE,
+        "localunsloth" | "local" | "unsloth" => services::UNSLOTH,
+        _ => services::BROWSER,
+    };
+    let smart = on("smartFormattingEnabled", false);
+    let cleanup = if on("s1MiniEnabled", false) {
+        services::S1_MINI
+    } else if smart {
+        services::UNSLOTH
+    } else if on("ramblerCleanupEnabled", true) {
+        services::RULES
+    } else {
+        services::OFF
+    };
+    // An address that is not allowed now stays, so that Settings can show it.
+    let typed = text("smartFormatEndpoint");
+    let address = ai_providers::check_address(&typed).unwrap_or(typed);
+    let usual = ai_providers::find(services::UNSLOTH).map_or("", |known| known.address);
+    let address = if address == usual { "" } else { &address };
+    let key = text("smartFormatApiKey");
+    let gemini = text("optionalGeminiKey");
+    let new = json!({
+        "speech": {
+            "service": speech,
+            "servers": { services::UNSLOTH: { "address": address, "model": text("localAsrModel") } },
+            "keys": { services::UNSLOTH: &key, services::GOOGLE: gemini },
+        },
+        "cleanup": {
+            "service": cleanup,
+            "servers": { services::UNSLOTH: { "address": address, "model": text("smartFormatModel") } },
+            "keys": { services::UNSLOTH: &key },
+        },
+    });
+    let limit = saved["smartFormatTimeoutSecs"].as_u64().filter(|_| smart);
+    saved["speech"] = new["speech"].clone();
+    saved["cleanup"] = new["cleanup"].clone();
+    if let Some(limit) = limit {
+        saved["cleanupTimeoutSecs"] = json!(limit);
+    }
+    saved
 }
 
 /// The API keys are encrypted only in the file. The app works with plain ones.
 fn with_keys(mut config: AppConfig, change: fn(&str) -> String) -> AppConfig {
-    config.optional_gemini_key = change(&config.optional_gemini_key);
-    config.smart_format_api_key = change(&config.smart_format_api_key);
+    config.speech.change_keys(change);
+    config.cleanup.change_keys(change);
     config
 }
 
-/// Encrypts keys that an older version saved as plain text. The old file is
-/// replaced only after the new one has been read back with the same settings.
-pub fn protect_saved_keys(path: &Path, config: &AppConfig) -> Result<bool, String> {
-    if !has_plain_key(path) {
+/// Brings a file from an older version up to date: the new layout, and no key
+/// as plain text. A file in the old layout is copied first. The file is replaced
+/// only after the new one has been read back with the same settings.
+pub fn update_file(path: &Path, config: &AppConfig) -> Result<bool, String> {
+    let Some(saved) = read(path) else {
         return Ok(false);
+    };
+    let old = is_old(&saved);
+    if !old && !has_plain_key(&saved) {
+        return Ok(false);
+    }
+    if old {
+        back_up(path, saved)?;
     }
     let checked = path.with_extension("check.json");
     save_to(&checked, config)?;
-    if has_plain_key(&checked) || load_from(&checked) != *config {
+    if read(&checked).is_none_or(|new| has_plain_key(&new)) || load_from(&checked) != *config {
         let _ = fs::remove_file(&checked);
-        return Err("Encrypted API keys did not read back correctly, so the settings file was left as it was".into());
+        return Err("The updated settings did not read back correctly, so the settings file was left as it was".into());
     }
     fs::rename(&checked, path).map_err(|err| format!("Could not save settings: {err}"))?;
     Ok(true)
 }
 
-fn has_plain_key(path: &Path) -> bool {
-    let saved = fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<AppConfig>(&text).ok());
-    saved.is_some_and(|saved| {
-        [saved.optional_gemini_key, saved.smart_format_api_key].iter().any(|key| crate::secret::is_plain(key))
-    })
+impl AppConfig {
+    pub fn choice(&self, for_: services::Use) -> &Choice {
+        if for_ == services::Use::Speech { &self.speech } else { &self.cleanup }
+    }
+
+    pub fn choice_mut(&mut self, for_: services::Use) -> &mut Choice {
+        if for_ == services::Use::Speech { &mut self.speech } else { &mut self.cleanup }
+    }
+}
+
+/// Copies the old layout beside the settings, with its keys encrypted, and never
+/// over an earlier copy.
+fn back_up(path: &Path, mut saved: Value) -> Result<(), String> {
+    for name in OLD_KEYS {
+        if let Some(key) = saved[name].as_str().filter(|key| crate::secret::is_plain(key)) {
+            saved[name] = json!(crate::secret::seal(key));
+        }
+    }
+    let copy = (1..)
+        .map(|number| path.with_file_name(format!("config-before-services-{number}.json")))
+        .find(|copy| !copy.exists())
+        .ok_or("No free name for the settings copy")?;
+    write_private(&copy, &saved)
+}
+
+const OLD_KEYS: [&str; 2] = ["optionalGeminiKey", "smartFormatApiKey"];
+
+fn has_plain_key(saved: &Value) -> bool {
+    let kept = ["speech", "cleanup"].iter().filter_map(|part| saved[part]["keys"].as_object()).flat_map(|keys| keys.values());
+    kept.chain(OLD_KEYS.iter().map(|name| &saved[name])).filter_map(Value::as_str).any(crate::secret::is_plain)
 }
 pub fn save(config: &AppConfig) -> Result<(), String> {
     save_to(&config_path(), config)
@@ -345,17 +338,16 @@ pub fn save_to(path: &Path, config: &AppConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("Could not create the config folder: {err}"))?;
     }
-    let stored = with_keys(config.clone(), crate::secret::seal);
-    let json = serde_json::to_vec_pretty(&stored).map_err(|err| format!("Could not write settings: {err}"))?;
     let temp = path.with_extension("json.tmp");
-    {
-        let mut file = open_private(&temp)?;
-        file.write_all(&json).map_err(|err| format!("Could not write settings: {err}"))?;
-    }
+    write_private(&temp, &with_keys(config.clone(), crate::secret::seal))?;
     fs::rename(&temp, path).map_err(|err| format!("Could not save settings: {err}"))?;
     Ok(())
 }
 
+fn write_private(path: &Path, settings: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(settings).map_err(|err| format!("Could not write settings: {err}"))?;
+    open_private(path)?.write_all(&json).map_err(|err| format!("Could not write settings: {err}"))
+}
 fn open_private(path: &Path) -> Result<fs::File, String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -370,89 +362,94 @@ fn open_private(path: &Path) -> Result<fs::File, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::Use;
+
+    /// The layout that version 1.0.1 writes, with a made-up key.
+    const OLD: &str = r#"{
+        "voiceMode": "LocalUnsloth",
+        "voiceLanguage": "en-US",
+        "autoInsertIntoApp": true,
+        "ramblerCleanupEnabled": true,
+        "s1MiniEnabled": true,
+        "optionalGeminiKey": "",
+        "globalHotkey": {"vk":128,"ctrl":false,"alt":false,"shift":false,"win":false},
+        "singleTapHotkey": null,
+        "lowerOtherAppAudio": false,
+        "holdThresholdMs": 300,
+        "doubleTapWindowMs": 400,
+        "microphoneDevice": "Desk Microphone (USB Audio Device)",
+        "smartFormattingEnabled": false,
+        "smartFormatEndpoint": "http://127.0.0.1:8888/v1",
+        "smartFormatModel": "local",
+        "smartFormatApiKey": "KEY",
+        "smartFormatTimeoutSecs": 20,
+        "localAsrModel": "audiocpp-parakeet-tdt-0.6b-v3",
+        "keepSpeechModelLoaded": true,
+        "startWithWindows": false,
+        "statusIndicator": "smoothPill"
+    }"#;
+
+    fn parse(text: &str) -> AppConfig {
+        serde_json::from_value(with_services(serde_json::from_str(text).unwrap())).unwrap()
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("voice-type-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn defaults_roundtrip_and_partial_json() {
         let config = AppConfig::default();
-        let json = serde_json::to_string(&config).unwrap();
-        assert!(json.contains("\"voiceMode\":\"Multilingual\""));
-        assert!(json.contains("\"voiceLanguage\":\"en-US\""));
-        assert!(json.contains("\"globalHotkey\""));
-        assert!(!json.contains("AIza"));
-        let restored: AppConfig = serde_json::from_str(&json).unwrap();
+        let restored: AppConfig = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored, config);
 
-        let partial: AppConfig = serde_json::from_str(r#"{"voiceLanguage":"hi-Latn"}"#).unwrap();
+        let partial = parse(r#"{"voiceLanguage":"hi-Latn"}"#);
         assert_eq!(partial.voice_language, "hi-Latn");
         assert_eq!(partial.global_hotkey, Binding::f17());
         assert_eq!(partial.single_tap_hotkey, Some(Binding::ctrl_alt_v()));
-        assert!(partial.lower_other_app_audio);
-        assert_eq!(partial.voice_mode, VoiceMode::Multilingual);
+        assert!(partial.lower_other_app_audio && !partial.start_with_windows && !partial.keep_speech_model_loaded);
+        assert_eq!((partial.speech.service(), partial.cleanup.service()), ("browser", "rules"));
         assert_eq!(partial.microphone_device, "");
-        assert!(!partial.smart_formatting_enabled);
-        assert_eq!(partial.smart_format_endpoint, "http://127.0.0.1:8888/v1");
-        assert_eq!(partial.smart_format_model, "local");
-        assert_eq!(partial.smart_format_api_key, "");
-        assert_eq!(partial.smart_format_timeout_secs, 20);
-        assert_eq!(partial.local_asr_model, "qwen3-asr-0.6b");
-        assert!(!partial.start_with_windows);
         assert_eq!(partial.status_indicator, StatusIndicator::SmoothPill);
+        let server = partial.speech.server(Use::Speech, "unsloth");
+        assert_eq!((server.address.as_str(), server.model.as_str()), ("http://127.0.0.1:8888/v1", "qwen3-asr-0.6b"));
+        assert_eq!(partial.cleanup.server(Use::Cleanup, "unsloth").model, "local");
     }
 
     #[test]
-    fn saved_choices_round_trip_including_local_engine_fields() {
-        let parsed: AppConfig = serde_json::from_str(
-            r#"{
-                "voiceMode":"LocalUnsloth",
-                "smartFormattingEnabled":true,
-                "smartFormatApiKey":"local-key",
-                "microphoneDevice":"Desk Microphone (USB Audio Device)",
-                "localAsrModel":"qwen3-asr-0.6b",
-                "smartFormatTimeoutSecs":20,
-                "globalHotkey":{"vk":128,"ctrl":false,"alt":false,"shift":false,"win":false}
-            }"#,
-        )
-        .unwrap();
-        let normalized = normalize(parsed).unwrap();
-        assert_eq!(normalized.voice_mode, VoiceMode::LocalUnsloth);
-        assert!(normalized.smart_formatting_enabled);
-        assert_eq!(normalized.smart_format_api_key, "local-key");
-        assert_eq!(
-            normalized.microphone_device,
-            "Desk Microphone (USB Audio Device)"
-        );
-        assert_eq!(normalized.local_asr_model, "qwen3-asr-0.6b");
-        assert_eq!(normalized.smart_format_timeout_secs, 20);
-        assert_eq!(normalized.global_hotkey.vk, 128);
-        let json = serde_json::to_string(&normalized).unwrap();
-        let restored: AppConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored, normalized);
-    }
+    #[cfg(target_os = "windows")]
+    fn a_file_from_1_0_1_moves_over_with_everything_it_said() {
+        let dir = folder("move");
+        let path = dir.join("config.json");
+        let sealed = crate::secret::seal("made-up-key");
+        let before = OLD.replace("KEY", &sealed.replace('\\', "\\\\"));
+        fs::write(&path, &before).unwrap();
+        let config = load_from(&path);
+        let speech = config.speech.server(Use::Speech, "unsloth");
+        assert_eq!((config.speech.service(), config.cleanup.service()), ("unsloth", "s1-mini"));
+        assert_eq!((speech.address.as_str(), speech.model.as_str()), ("http://127.0.0.1:8888/v1", "audiocpp-parakeet-tdt-0.6b-v3"));
+        assert_eq!(config.cleanup.server(Use::Cleanup, "s1-mini").address, "http://127.0.0.1:8888/v1");
+        assert_eq!((config.speech.key("unsloth"), config.cleanup.key("s1-mini")), ("made-up-key", "made-up-key"));
+        assert!(config.keep_speech_model_loaded && config.auto_insert_into_app && !config.lower_other_app_audio);
+        assert_eq!((config.global_hotkey, config.single_tap_hotkey), (Binding::f17(), None));
+        assert!(config.microphone_device.starts_with("Desk Microphone"));
 
-    #[test]
-    fn smart_format_settings_default_and_roundtrip() {
-        let missing: AppConfig = serde_json::from_str("{}").unwrap();
-        assert!(!missing.smart_formatting_enabled);
-        assert_eq!(missing.smart_format_endpoint, crate::format::DEFAULT_ENDPOINT);
-        assert_eq!(missing.smart_format_model, "local");
-        let mut config = AppConfig::default();
-        config.smart_formatting_enabled = true;
-        config.smart_format_endpoint = "http://127.0.0.1:8888/v1/".into();
-        let normalized = normalize(config).unwrap();
-        assert_eq!(normalized.smart_format_endpoint, "http://127.0.0.1:8888/v1");
-        let json = serde_json::to_string(&normalized).unwrap();
-        assert!(json.contains("\"smartFormattingEnabled\":true"));
-        assert!(json.contains("\"smartFormatModel\":\"local\""));
-        assert!(!json.contains("smartFormatApiKey\":\"secret"));
-        assert!(json.contains("\"smartFormatTimeoutSecs\":20"));
-        let local: AppConfig = serde_json::from_str(r#"{"voiceMode":"LocalUnsloth"}"#).unwrap();
-        assert_eq!(local.voice_mode, VoiceMode::LocalUnsloth);
-        let mut config = AppConfig::default();
-        config.smart_format_timeout_secs = 2;
-        config.local_asr_model = "  ".into();
-        let normalized = normalize(config).unwrap();
-        assert_eq!(normalized.smart_format_timeout_secs, 5);
-        assert_eq!(normalized.local_asr_model, "qwen3-asr-0.6b");
+        assert_eq!(update_file(&path, &config), Ok(true));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("made-up-key") && !text.contains("smartFormat") && !text.contains("voiceMode"));
+        assert_eq!(load_from(&path), config);
+        assert_eq!(update_file(&path, &config), Ok(false));
+        // The copy says what the old file said.
+        let copy = dir.join("config-before-services-1.json");
+        assert_eq!(read(&copy), serde_json::from_str(&before).ok());
+        // Going back and updating again keeps the first copy.
+        fs::copy(&copy, &path).unwrap();
+        assert_eq!(update_file(&path, &load_from(&path)), Ok(true));
+        assert!(dir.join("config-before-services-2.json").exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -467,94 +464,66 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn keys_are_encrypted_in_the_file_and_plain_ones_are_replaced() {
-        let dir = std::env::temp_dir().join(format!("voice-type-keys-{}", std::process::id()));
+    fn no_file_keeps_a_plain_key_and_a_bad_update_changes_nothing() {
+        let dir = folder("keys");
         let path = dir.join("config.json");
-        fs::create_dir_all(&dir).unwrap();
         fs::write(&path, r#"{"smartFormatApiKey":"plain-local","optionalGeminiKey":"plain-gemini"}"#).unwrap();
         let config = load_from(&path);
-        assert_eq!(config.smart_format_api_key, "plain-local");
-        // Settings that would not come back the same leave the old file alone.
+        assert_eq!((config.speech.key("unsloth"), config.speech.key("google")), ("plain-local", "plain-gemini"));
         let mut odd = config.clone();
-        odd.smart_format_model = " padded ".into();
-        assert!(protect_saved_keys(&path, &odd).is_err());
+        odd.microphone_device = " padded ".into();
+        assert!(update_file(&path, &odd).is_err());
         assert!(fs::read_to_string(&path).unwrap().contains("plain-local"));
-        assert_eq!(protect_saved_keys(&path, &config), Ok(true));
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("plain-local") && !text.contains("plain-gemini"));
+        assert_eq!(update_file(&path, &config), Ok(true));
+        for file in fs::read_dir(&dir).unwrap().flatten().filter(|file| file.path() != path.with_extension("check.json")) {
+            let text = fs::read_to_string(file.path()).unwrap();
+            assert!(!text.contains("plain-local") && !text.contains("plain-gemini"), "{:?}", file.path());
+        }
         assert_eq!(load_from(&path), config);
-        assert_eq!(protect_saved_keys(&path, &config), Ok(false));
+        let mut plain: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        plain["cleanup"]["keys"]["groq"] = json!("plain-groq");
+        fs::write(&path, plain.to_string()).unwrap();
+        assert_eq!(update_file(&path, &load_from(&path)), Ok(true));
+        assert!(!fs::read_to_string(&path).unwrap().contains("plain-groq"));
+        assert_eq!(load_from(&path).cleanup.key("groq"), "plain-groq");
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn keeping_the_speech_model_loaded_starts_off() {
-        let old: AppConfig = serde_json::from_str(r#"{"voiceMode":"LocalUnsloth"}"#).unwrap();
-        assert!(!old.keep_speech_model_loaded);
-        let on: AppConfig = serde_json::from_str(r#"{"keepSpeechModelLoaded":true}"#).unwrap();
-        assert!(on.keep_speech_model_loaded);
-        assert!(serde_json::to_string(&on).unwrap().contains("\"keepSpeechModelLoaded\":true"));
+    fn the_old_engines_and_switches_have_a_new_place() {
+        for (old, speech, cleanup) in [
+            (r#"{"voiceMode":"Multilingual"}"#, "browser", "rules"),
+            (r#"{"voiceMode":"Offline","ramblerCleanupEnabled":false}"#, "windows", "off"),
+            (r#"{"voiceMode":"GeminiAudio","smartFormattingEnabled":true}"#, "google", "unsloth"),
+            (r#"{"voiceMode":"nope","smartFormattingEnabled":true,"s1MiniEnabled":true}"#, "browser", "s1-mini"),
+        ] {
+            let config = parse(old);
+            assert_eq!((config.speech.service(), config.cleanup.service()), (speech, cleanup), "{old}");
+        }
+        assert_eq!(parse(OLD).cleanup_timeout_secs, 5);
+        assert_eq!(parse(r#"{"smartFormattingEnabled":true,"smartFormatTimeoutSecs":20}"#).cleanup_timeout_secs, 20);
+        assert_eq!(parse(r#"{"voiceMode":"GeminiAudio"}"#).speech.server(Use::Speech, "google").model, "gemini-2.5-flash");
+        let other = parse(r#"{"smartFormatEndpoint":"http://10.0.0.5:8888/v1/","smartFormatModel":"m"}"#);
+        let server = other.cleanup.server(Use::Cleanup, "unsloth");
+        assert_eq!((server.address.as_str(), server.model.as_str()), ("http://10.0.0.5:8888/v1", "m"));
+        // Not allowed any more: kept for Settings to show, and refused when used.
+        let open = parse(r#"{"voiceMode":"LocalUnsloth","smartFormatEndpoint":"http://example.com/v1"}"#);
+        assert!(services::ready(Use::Speech, &open.speech).unwrap_err().contains("https://"));
     }
 
     #[test]
-    fn s1_mini_starts_off_and_rests_smart_formatting() {
-        let old: AppConfig = serde_json::from_str(r#"{"smartFormattingEnabled":true}"#).unwrap();
-        assert!(!old.s1_mini_enabled);
-        assert!(old.smart_formatting_active());
-        let both: AppConfig =
-            serde_json::from_str(r#"{"smartFormattingEnabled":true,"s1MiniEnabled":true}"#).unwrap();
-        assert!(both.s1_mini_enabled);
-        assert!(!both.smart_formatting_active());
-        assert!(serde_json::to_string(&both).unwrap().contains("\"s1MiniEnabled\":true"));
+    fn microphone_device_is_trimmed() {
+        assert_eq!(normalize(parse(r#"{"microphoneDevice":"  "}"#)).unwrap().microphone_device, "");
+        assert_eq!(normalize(parse(r#"{"microphoneDevice":" USB Microphone"}"#)).unwrap().microphone_device, "USB Microphone");
     }
 
     #[test]
-    fn microphone_device_defaults_and_roundtrips() {
-        let missing: AppConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.microphone_device, "");
-        let mut config = AppConfig::default();
-        config.microphone_device = "USB Microphone".into();
-        let json = serde_json::to_string(&config).unwrap();
-        assert!(json.contains("\"microphoneDevice\":\"USB Microphone\""));
-        let restored: AppConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.microphone_device, "USB Microphone");
-        let blank: AppConfig = serde_json::from_str(r#"{"microphoneDevice":"  "}"#).unwrap();
-        assert_eq!(normalize(blank).unwrap().microphone_device, "");
-    }
-
-    #[test]
-    fn unknown_mode_falls_back_and_validation_rejects_duplicate_keys() {
-        let parsed: AppConfig = serde_json::from_str(r#"{"voiceMode":"nope"}"#).unwrap();
-        assert_eq!(parsed.voice_mode, VoiceMode::Multilingual);
-
+    fn validation_rejects_duplicate_keys_and_clamps_times() {
         let mut config = AppConfig::default();
         config.single_tap_hotkey = Some(config.global_hotkey);
         assert!(normalize(config).is_err());
-
-        let mut config = AppConfig::default();
-        config.hold_threshold_ms = 1;
-        config.double_tap_window_ms = 10_000;
-        let normalized = normalize(config).unwrap();
-        assert_eq!(normalized.hold_threshold_ms, 120);
-        assert_eq!(normalized.double_tap_window_ms, 800);
-    }
-
-    #[test]
-    fn save_and_load_roundtrip_without_leaking_into_the_real_config() {
-        let dir = std::env::temp_dir().join(format!("voice-typer-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
-        let mut config = AppConfig::default();
-        config.voice_language = "fr-FR".to_string();
-        config.optional_gemini_key = "test-key".to_string();
-        config.voice_mode = VoiceMode::GeminiAudio;
-        save_to(&path, &config).unwrap();
-        let loaded = load_from(&path);
-        assert_eq!(loaded.voice_language, "fr-FR");
-        assert_eq!(loaded.optional_gemini_key, "test-key");
-        assert_eq!(loaded.voice_mode, VoiceMode::GeminiAudio);
-        let _ = fs::remove_dir_all(&dir);
+        let config = AppConfig { hold_threshold_ms: 1, double_tap_window_ms: 10_000, cleanup_timeout_secs: 500, ..AppConfig::default() };
+        let config = normalize(config).unwrap();
+        assert_eq!((config.hold_threshold_ms, config.double_tap_window_ms, config.cleanup_timeout_secs), (120, 800, 30));
     }
 }

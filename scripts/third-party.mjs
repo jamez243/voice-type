@@ -37,6 +37,13 @@ packages.push({
   url: `https://www.npmjs.com/package/${api.name}/v/${api.version}`,
   dir: "node_modules/@tauri-apps/api",
 });
+packages.push({
+  name: "ai-providers",
+  version: "1.0.0",
+  license: "MIT",
+  url: "https://github.com/jamez243/scratchme",
+  dir: "src-tauri/ai",
+});
 packages.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 
 // Many libraries carry the same text, so each text appears once with its users.
@@ -66,6 +73,7 @@ const out = [
   "",
   "Voice Type is under the MIT licence in LICENSE. Its program file contains the libraries below, each under its own licence.",
   "The libraries under MPL-2.0 are used unchanged; their source is at the link beside each one.",
+  "Its list of AI providers, src-tauri/ai, comes from Mrkdwn (https://github.com/jamez243/scratchme), also under the MIT licence, with two small additions.",
   "Voice Type contains no speech or language model.",
   "",
   "| Library | Version | Licence | Source |",

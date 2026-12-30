@@ -1,3 +1,4 @@
+use crate::ask;
 use crate::audio::{AudioDucker, MicCapture, MicMeter};
 use crate::config::AppConfig;
 use crate::hotkey::{ActiveBindings, DictationCommand};
@@ -5,10 +6,12 @@ use crate::lists;
 use crate::platform::{self, TargetState};
 use crate::rambler;
 use crate::s1_mini;
+use crate::services::{self, Choice, Use};
 use crate::speech::{
-    listening_status, select_engine, speech_language_tag, transcribe_gemini, transcribe_local,
-    BridgeEvent, BridgeServer, EngineKind, OfflineRecognizer,
+    engine_kind, engine_note, listening_status, speech_language_tag, transcribe_local,
+    transcribe_online, BridgeEvent, BridgeServer, EngineKind, OfflineRecognizer,
 };
+use ai_providers::Server;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -84,13 +87,94 @@ pub fn mode_label(gesture: Gesture) -> &'static str {
     }
 }
 
+/// The model that cleans up, if the user chose one and it is set up.
+#[derive(Clone)]
+enum Polish {
+    None,
+    S1Mini(s1_mini::Settings),
+    Ask(ask::Settings),
+}
+
+impl Polish {
+    fn from(config: &AppConfig) -> Result<Self, String> {
+        let choice = &config.cleanup;
+        let service = choice.service();
+        services::ready(Use::Cleanup, choice)?;
+        if matches!(service, services::OFF | services::RULES) {
+            return Ok(Self::None);
+        }
+        let mut server = choice.server(Use::Cleanup, service);
+        server.address = ai_providers::check_address(&server.address)?;
+        let key = choice.key(service).to_string();
+        Ok(if service == services::S1_MINI {
+            Self::S1Mini(s1_mini::Settings { endpoint: server.address, api_key: key })
+        } else {
+            Self::Ask(ask::Settings { service: service.into(), server, key, limit: Duration::from_secs(config.cleanup_timeout_secs) })
+        })
+    }
+}
+
+/// Loads a local cleanup model at startup and after a change in Settings.
+pub fn warm_up(config: &AppConfig) {
+    if let Ok(Polish::Ask(settings)) = Polish::from(config) {
+        std::thread::spawn(move || ask::warm_up(&settings));
+    }
+}
+
+/// Computer-made speech that says "This is a test."
+const TEST_SPEECH: &[u8] = include_bytes!("../assets/test-speech.wav");
+const TEST_TEXT: &str = "um so this is a uh test";
+
+/// Does the chosen service's real job once, with a built-in sample.
+pub fn test(for_: Use, config: &AppConfig) -> Result<String, String> {
+    let started = Instant::now();
+    let done = |text: &str| format!("Works, {:.1} seconds: “{text}”", started.elapsed().as_secs_f32());
+    if for_ == Use::Speech {
+        let server = speech_server(&config.speech)?;
+        let service = config.speech.service();
+        let key = config.speech.key(service);
+        return match engine_kind(service) {
+            EngineKind::Bridge if crate::speech::find_browser().is_none() => Err("Chrome or Edge was not found".into()),
+            EngineKind::Bridge => Ok("The browser is there. Dictate something to try it.".into()),
+            EngineKind::Offline => Ok("Dictate something to try it.".into()),
+            EngineKind::Local => transcribe_local(&server.address, &server.model, key, "en-US", TEST_SPEECH).map(|text| done(&text)),
+            EngineKind::Online => transcribe_online(service, &server, key, "en-US", TEST_SPEECH).map(|text| done(&text)),
+        };
+    }
+    let changed = |reason: &str| format!("The built-in rules would be used: {reason}.");
+    match Polish::from(config)? {
+        Polish::None => Ok(done(&if config.cleanup.service() == services::OFF { TEST_TEXT.into() } else { rambler::clean(TEST_TEXT) })),
+        Polish::S1Mini(settings) => {
+            let rules = rambler::clean(TEST_TEXT);
+            let ask = || s1_mini::clean(&settings, TEST_TEXT, &rules, s1_mini::BUDGET);
+            // After a pause the server is slow once. A dictation wakes it while the user talks.
+            ask().or_else(|reason| if reason == "too slow" { ask() } else { Err(reason) }).map(|text| done(&text)).map_err(changed)
+        }
+        Polish::Ask(settings) => {
+            let text = ask::request(&settings, TEST_TEXT)?;
+            crate::fidelity::check(TEST_TEXT, &text).map_err(changed)?;
+            Ok(done(&text))
+        }
+    }
+}
+
+/// The server for speech, checked and with its usual address filled in.
+fn speech_server(choice: &Choice) -> Result<Server, String> {
+    services::ready(Use::Speech, choice)?;
+    let mut server = choice.server(Use::Speech, choice.service());
+    if !server.address.is_empty() {
+        server.address = ai_providers::check_address(&server.address)?;
+    }
+    Ok(server)
+}
+
 struct Session {
     kind: EngineKind,
+    service: String,
     gesture: Gesture,
     language: String,
     cleanup: bool,
     auto_insert: bool,
-    gemini_key: String,
     bridge: Option<BridgeServer>,
     mic: Option<MicCapture>,
     meter: Option<MicMeter>,
@@ -101,13 +185,9 @@ struct Session {
     committed: String,
     interim: String,
     inserted_offline: String,
-    smart_format: bool,
-    s1_mini: bool,
-    format_endpoint: String,
-    format_model: String,
-    format_key: String,
-    format_timeout: u64,
-    asr_model: String,
+    polish: Polish,
+    server: Server,
+    key: String,
 }
 
 pub struct Runtime<F> {
@@ -156,8 +236,18 @@ where
         let began = Instant::now();
         let config = self.config.lock().unwrap_or_else(|err| err.into_inner()).clone();
         self.capture_target();
-        let browser = crate::speech::find_browser().is_some();
-        let choice = select_engine(config.voice_mode, config.has_gemini_key(), browser);
+        let service = config.speech.service().to_string();
+        let kind = engine_kind(&service);
+        let server = match speech_server(&config.speech) {
+            Ok(_) if kind == EngineKind::Bridge && crate::speech::find_browser().is_none() => {
+                Err("Chrome or Edge was not found. Choose another speech service in Settings.".to_string())
+            }
+            other => other,
+        };
+        let server = match server {
+            Ok(server) => server,
+            Err(err) => return self.not_started(gesture, err),
+        };
         let mut duck_failed = false;
         let duck = if config.lower_other_app_audio {
             match AudioDucker::duck_others() {
@@ -178,7 +268,7 @@ where
             Some(device.as_str())
         };
         let before_mic = began.elapsed().as_millis();
-        let started = match choice.kind {
+        let started = match kind {
             EngineKind::Bridge => {
                 BridgeServer::start(&speech_language_tag(&language), true, &device).map(|bridge| {
                     SessionParts {
@@ -190,7 +280,7 @@ where
                     }
                 })
             }
-            EngineKind::Gemini | EngineKind::Local => MicCapture::start(device_ref).map(|mic| {
+            EngineKind::Local | EngineKind::Online => MicCapture::start(device_ref).map(|mic| {
                 let opened = mic.opened_device().to_string();
                 SessionParts {
                     bridge: None,
@@ -201,7 +291,7 @@ where
                 }
             }),
             EngineKind::Offline => {
-                OfflineRecognizer::start(&language, config.rambler_cleanup_enabled).map(|offline| {
+                OfflineRecognizer::start(&language, config.cleanup.service() != services::OFF).map(|offline| {
                     SessionParts {
                         bridge: None,
                         mic: None,
@@ -216,30 +306,27 @@ where
             Ok(parts) => parts,
             Err(err) => {
                 drop(duck);
-                self.session = None;
-                self.set_listening(false);
-                crate::log::warn(format!("engine start failed: {err}"));
-                self.status(err.clone());
-                self.listening(false, mode_label(gesture));
-                (self.emit)(EngineEvent::Failed(err.clone()));
-                self.hud_end(Some(err));
-                return;
+                return self.not_started(gesture, err);
             }
+        };
+        let (polish, polish_note) = match Polish::from(&config) {
+            Ok(polish) => (polish, None),
+            Err(err) => (Polish::None, Some(err)),
         };
         let opened = parts.opened.clone();
         crate::log::info(format!(
             "engine start {:?} {:?}, {} ms ({before_mic} ms before the microphone)",
-            choice.kind,
+            kind,
             gesture,
             began.elapsed().as_millis()
         ));
         self.session = Some(Session {
-            kind: choice.kind,
+            kind,
+            service: service.clone(),
             gesture,
             language: language.clone(),
-            cleanup: config.rambler_cleanup_enabled,
+            cleanup: config.cleanup.service() != services::OFF,
             auto_insert: config.auto_insert_into_app,
-            gemini_key: config.optional_gemini_key.clone(),
             bridge: parts.bridge,
             mic: parts.mic,
             meter: parts.meter,
@@ -248,23 +335,20 @@ where
             committed: String::new(),
             interim: String::new(),
             inserted_offline: String::new(),
-            smart_format: config.smart_formatting_active(),
-            s1_mini: config.s1_mini_enabled,
-            format_endpoint: config.smart_format_endpoint.clone(),
-            format_model: config.smart_format_model.clone(),
-            format_key: config.smart_format_api_key.clone(),
-            format_timeout: config.smart_format_timeout_secs,
-            asr_model: config.local_asr_model.clone(),
+            polish,
+            server,
+            key: config.speech.key(&service).into(),
         });
         if let Some(session) = self.session.as_ref().filter(|session| session.kind == EngineKind::Local) {
-            crate::speech::preload(&session.format_endpoint, &session.asr_model, &session.format_key);
+            crate::speech::preload(&session.server.address, &session.server.model, &session.key);
         }
-        if let Some(session) = self.session.as_ref().filter(|session| wants_s1_mini(session)) {
-            s1_mini::prepare(s1_settings(session));
+        if let Some(settings) = self.session.as_ref().and_then(s1_mini_for) {
+            s1_mini::prepare(settings.clone());
         }
-        let mut status = listening_status(&language, choice.kind, mode_label(gesture));
-        if let Some(note) = choice.note {
-            status = format!("{status} {note}");
+        let mut status = listening_status(&language, &service, mode_label(gesture));
+        if let Some(note) = polish_note {
+            crate::log::info("cleanup is not set up, so the rules are used");
+            status = format!("{status} {note}. Until then the built-in rules clean up.");
         }
         if let Some(opened) = opened {
             if !device.is_empty() && opened != device {
@@ -278,28 +362,32 @@ where
         self.status(status);
     }
 
+    fn not_started(&mut self, gesture: Gesture, err: String) {
+        self.session = None;
+        self.set_listening(false);
+        crate::log::warn(format!("engine start failed: {err}"));
+        self.status(err.clone());
+        self.listening(false, mode_label(gesture));
+        (self.emit)(EngineEvent::Failed(err.clone()));
+        self.hud_end(Some(err));
+    }
+
     fn promote(&mut self, gesture: Gesture) {
         let info = self.session.as_mut().map(|session| {
             session.gesture = gesture;
-            (session.language.clone(), session.kind)
+            (session.language.clone(), session.service.clone())
         });
-        let Some((language, kind)) = info else {
+        let Some((language, service)) = info else {
             return;
         };
         self.listening(true, mode_label(gesture));
-        self.status(listening_status(&language, kind, mode_label(gesture)));
+        self.status(listening_status(&language, &service, mode_label(gesture)));
     }
 
     fn arm(&mut self) {
-        let info = self.session.as_ref().map(|session| (session.language.clone(), session.kind));
-        let Some((language, kind)) = info else {
+        let info = self.session.as_ref().map(|session| (session.language.clone(), engine_note(&session.service)));
+        let Some((language, engine)) = info else {
             return;
-        };
-        let engine = match kind {
-            EngineKind::Bridge => "",
-            EngineKind::Gemini => ", Gemini",
-            EngineKind::Offline => ", Windows speech",
-            EngineKind::Local => ", local",
         };
         self.status(format!(
             "Listening ({language}{engine}) — tap again for hands-free"
@@ -326,35 +414,21 @@ where
         };
         // Sent before any server work, so the user sees the release was noticed.
         (self.emit)(EngineEvent::Transcribing);
-        if session.kind == EngineKind::Gemini || session.kind == EngineKind::Local {
+        if whole(session.kind) {
             self.status("Transcribing…");
         }
         let mut outcome = match session.kind {
             EngineKind::Bridge => finish_bridge(&mut session),
-            EngineKind::Gemini => finish_gemini(&mut session),
             EngineKind::Offline => finish_offline(&mut session),
-            EngineKind::Local => finish_local(&mut session),
+            EngineKind::Local | EngineKind::Online => finish_recording(&mut session),
         };
-        if session.smart_format {
+        // These two type as you talk, except when a model cleans up the whole text.
+        if holds(&session) && !whole(session.kind) {
             if let Ok(finished) = outcome.as_mut() {
-                if !finished.text.trim().is_empty() {
-                    self.status("Formatting…");
-                    (self.emit)(EngineEvent::HudNote("Formatting…".into()));
-                    let settings = crate::format::FormatSettings {
-                        enabled: true,
-                        endpoint: session.format_endpoint.clone(),
-                        model: session.format_model.clone(),
-                        api_key: session.format_key.clone(),
-                        timeout_secs: session.format_timeout,
-                    };
-                    let formatted = crate::format::apply(&settings, &finished.text);
-                    if session.auto_insert {
-                        finished.insert = Some(formatted.clone());
-                    } else {
-                        finished.insert = None;
-                    }
-                    finished.text = formatted;
-                }
+                self.status("Cleaning up…");
+                let rules = lists::layout(&finished.text);
+                finished.text = polished(&session, &finished.text, rules);
+                finished.insert = (session.auto_insert && !finished.text.trim().is_empty()).then(|| finished.text.clone());
             }
         }
         drop(session);
@@ -386,7 +460,7 @@ where
                 }
             }
             Err(err) => {
-                crate::log::warn(format!("engine finish error: {err}"));
+                crate::log::warn(format!("engine finish error: {}", without_server_words(&err)));
                 (self.emit)(EngineEvent::Transcript {
                     text: String::new(),
                     is_final: false,
@@ -437,7 +511,7 @@ where
             return;
         };
         let cleanup = session.cleanup;
-        let auto_insert = session.auto_insert && !session.smart_format;
+        let auto_insert = session.auto_insert && !holds(session);
         let mut inserts = Vec::new();
         let mut notes = Vec::new();
         let mut fatal = None;
@@ -521,7 +595,7 @@ where
             if text == session.inserted_offline {
                 return;
             }
-            Some((text, session.auto_insert && !session.smart_format))
+            Some((text, session.auto_insert && !holds(session)))
         };
         let Some((text, auto_insert)) = polled else {
             return;
@@ -699,7 +773,7 @@ fn finish_bridge(session: &mut Session) -> Result<Finished, String> {
     if text.is_empty() {
         return Err(NO_SPEECH_TEXT.into());
     }
-    let insert = if session.auto_insert && !session.smart_format && !pending.trim().is_empty() {
+    let insert = if session.auto_insert && !holds(session) && !pending.trim().is_empty() {
         Some(format!("{} ", pending.trim()))
     } else {
         None
@@ -707,42 +781,65 @@ fn finish_bridge(session: &mut Session) -> Result<Finished, String> {
     Ok(Finished { text, insert })
 }
 
-/// Cleanup by rule. Smart formatting lays out lists itself when it is on.
+/// Cleanup by rule.
 fn tidy(session: &Session, transcript: &str) -> String {
     let text = rambler::apply(session.cleanup, transcript);
-    if session.cleanup && !session.smart_format {
+    if session.cleanup {
         lists::layout(&text)
     } else {
         text
     }
 }
 
-/// S1-mini knows English only, and needs the whole transcript at once.
-fn wants_s1_mini(session: &Session) -> bool {
-    let whole = matches!(session.kind, EngineKind::Local | EngineKind::Gemini);
-    session.s1_mini && whole && session.language.to_lowercase().starts_with("en")
+/// Keeps what a server wrote in its error out of the log.
+fn without_server_words(err: &str) -> &str {
+    let end = |mark: &str, stop: char| {
+        let from = err.find(mark)?;
+        err[from..].find(stop).map(|at| from + at)
+    };
+    end("(code ", ')').map(|at| at + 1).or_else(|| end("HTTP ", ':')).map_or(err, |at| &err[..at])
 }
 
-fn s1_settings(session: &Session) -> s1_mini::Settings {
-    s1_mini::Settings {
-        endpoint: session.format_endpoint.clone(),
-        api_key: session.format_key.clone(),
+/// These give the transcript at the end, not phrase by phrase.
+fn whole(kind: EngineKind) -> bool {
+    matches!(kind, EngineKind::Local | EngineKind::Online)
+}
+
+/// True when phrases wait for the end, so that a model can clean up all of them.
+fn holds(session: &Session) -> bool {
+    matches!(session.polish, Polish::Ask(_))
+}
+
+/// S1-mini knows English only, and needs the whole transcript at once.
+fn s1_mini_for(session: &Session) -> Option<&s1_mini::Settings> {
+    match &session.polish {
+        Polish::S1Mini(settings) if whole(session.kind) && session.language.to_lowercase().starts_with("en") => Some(settings),
+        _ => None,
     }
 }
 
-/// S1-mini's text when it is on, in time, and faithful. Otherwise the rules' text.
 fn cleaned(session: &Session, transcript: &str) -> String {
-    let rules = tidy(session, transcript);
-    if !wants_s1_mini(session) || rules.trim().is_empty() {
+    polished(session, transcript, tidy(session, transcript))
+}
+
+/// The model's text when it is on, in time, and faithful. Otherwise the rules' text.
+fn polished(session: &Session, transcript: &str, rules: String) -> String {
+    if rules.trim().is_empty() {
         return rules;
     }
     let started = Instant::now();
-    let result = s1_mini::clean(&s1_settings(session), transcript, &rules, s1_mini::BUDGET);
+    let (name, result) = match &session.polish {
+        Polish::Ask(settings) => (services::name(&settings.service), ask::clean(settings, transcript, &rules)),
+        _ => match s1_mini_for(session) {
+            Some(settings) => ("S1-mini", s1_mini::clean(settings, transcript, &rules, s1_mini::BUDGET)),
+            None => return rules,
+        },
+    };
     let took = started.elapsed().as_millis();
     // The dictated text itself never goes in the log.
     match result {
         Ok(text) => {
-            crate::log::info(format!("cleanup used S1-mini, {took} ms"));
+            crate::log::info(format!("cleanup used {name}, {took} ms"));
             text
         }
         Err(reason) => {
@@ -751,7 +848,6 @@ fn cleaned(session: &Session, transcript: &str) -> String {
         }
     }
 }
-
 /// Stops the microphone and returns the recording. A silent one stops here:
 /// a speech model needs about a second per ten to find that nothing was said.
 fn recorded(session: &mut Session) -> Result<Vec<u8>, String> {
@@ -767,36 +863,17 @@ fn recorded(session: &mut Session) -> Result<Vec<u8>, String> {
     Ok(wav)
 }
 
-fn finish_local(session: &mut Session) -> Result<Finished, String> {
+fn finish_recording(session: &mut Session) -> Result<Finished, String> {
     let wav = recorded(session)?;
-    let transcript = transcribe_local(
-        &session.format_endpoint,
-        &session.asr_model,
-        &session.format_key,
-        &session.language,
-        &wav,
-    )?;
-    let text = cleaned(session, &transcript);
-    let insert = if session.auto_insert && !session.smart_format && !text.trim().is_empty() {
-        Some(text.clone())
+    let transcript = if session.kind == EngineKind::Local {
+        transcribe_local(&session.server.address, &session.server.model, &session.key, &session.language, &wav)
     } else {
-        None
-    };
+        transcribe_online(&session.service, &session.server, &session.key, &session.language, &wav)
+    }?;
+    let text = cleaned(session, &transcript);
+    let insert = (session.auto_insert && !text.trim().is_empty()).then(|| text.clone());
     Ok(Finished { text, insert })
 }
-
-fn finish_gemini(session: &mut Session) -> Result<Finished, String> {
-    let wav = recorded(session)?;
-    let transcript = transcribe_gemini(&session.gemini_key, &session.language, &wav)?;
-    let text = cleaned(session, &transcript);
-    let insert = if session.auto_insert && !session.smart_format && !text.trim().is_empty() {
-        Some(text.clone())
-    } else {
-        None
-    };
-    Ok(Finished { text, insert })
-}
-
 fn finish_offline(session: &mut Session) -> Result<Finished, String> {
     let text = match session.offline.take() {
         Some(offline) => offline.finish()?,
@@ -804,7 +881,7 @@ fn finish_offline(session: &mut Session) -> Result<Finished, String> {
     };
     let seen = session.inserted_offline.len().min(text.len());
     let delta = text[seen..].trim().to_string();
-    let insert = if session.auto_insert && !session.smart_format && !delta.is_empty() {
+    let insert = if session.auto_insert && !holds(session) && !delta.is_empty() {
         Some(format!("{delta} "))
     } else {
         None
@@ -947,7 +1024,7 @@ mod tests {
             language: "en-US".into(),
             cleanup: false,
             auto_insert,
-            gemini_key: String::new(),
+            service: services::BROWSER.into(),
             bridge: Some(bridge),
             mic: None,
             meter: None,
@@ -956,13 +1033,9 @@ mod tests {
             committed: String::new(),
             interim: interim.into(),
             inserted_offline: String::new(),
-            smart_format: false,
-            s1_mini: false,
-            format_endpoint: String::new(),
-            format_model: String::new(),
-            format_key: String::new(),
-            format_timeout: crate::format::DEFAULT_TIMEOUT_SECS,
-            asr_model: crate::speech::DEFAULT_ASR_MODEL.into(),
+            polish: Polish::None,
+            server: Server::default(),
+            key: String::new(),
         }
     }
 
@@ -1032,16 +1105,13 @@ mod tests {
     }
 
     #[test]
-    fn tidy_lays_out_lists_only_when_smart_formatting_is_off() {
+    fn tidy_lays_out_lists_when_cleanup_is_on() {
         let bridge = BridgeServer::start_on(0, 0, "en-US", false, "").expect("bridge");
         let mut session = bridge_session(bridge, "", false);
         let spoken = "bullet milk, bullet eggs";
-        session.smart_format = false;
         assert_eq!(tidy(&session, spoken), spoken);
         session.cleanup = true;
         assert_eq!(tidy(&session, spoken), "- Milk\n- Eggs");
-        session.smart_format = true;
-        assert_eq!(tidy(&session, spoken), "Bullet milk, bullet eggs.");
     }
 
     #[test]
@@ -1049,19 +1119,92 @@ mod tests {
         let bridge = BridgeServer::start_on(0, 0, "en-US", false, "").expect("bridge");
         let mut session = bridge_session(bridge, "", false);
         session.cleanup = true;
-        session.s1_mini = true;
-        assert!(!wants_s1_mini(&session));
+        session.polish = Polish::S1Mini(s1_mini::Settings { endpoint: "http://127.0.0.1:1/v1".into(), api_key: String::new() });
+        assert!(s1_mini_for(&session).is_none() && !holds(&session));
         session.kind = EngineKind::Local;
         session.language = "de-DE".into();
-        assert!(!wants_s1_mini(&session));
+        assert!(s1_mini_for(&session).is_none());
         session.language = "en-US".into();
-        assert!(wants_s1_mini(&session));
-        session.format_endpoint = "http://127.0.0.1:1/v1".into();
+        assert!(s1_mini_for(&session).is_some());
         let started = Instant::now();
         assert_eq!(cleaned(&session, "bullet milk, bullet eggs"), "- Milk\n- Eggs");
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
+    /// A chat server that always gives the same answer.
+    fn model_server(reply: &'static str) -> (Polish, std::thread::JoinHandle<usize>) {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let mut config = AppConfig { cleanup: Choice::of("custom"), ..AppConfig::default() };
+        config.cleanup.set_address(Use::Cleanup, "custom", &format!("http://{}/v1", http.server_addr())).unwrap();
+        config.cleanup.setup.servers.get_mut("custom").unwrap().model = "m".into();
+        let worker = std::thread::spawn(move || {
+            let mut count = 0;
+            while let Ok(Some(request)) = http.recv_timeout(Duration::from_millis(1500)) {
+                count += 1;
+                let body = serde_json::json!({"choices": [{"message": {"content": reply}}]});
+                let _ = request.respond(tiny_http::Response::from_string(body.to_string()));
+            }
+            count
+        });
+        (Polish::from(&config).unwrap(), worker)
+    }
+
+    #[test]
+    fn a_chosen_model_cleans_up_any_language_and_a_changed_text_uses_the_rules() {
+        let bridge = BridgeServer::start_on(0, 0, "en-US", false, "").expect("bridge");
+        let mut session = bridge_session(bridge, "", false);
+        session.cleanup = true;
+        session.kind = EngineKind::Online;
+        session.language = "de-DE".into();
+        let (polish, worker) = model_server("Bis Freitag!");
+        session.polish = polish;
+        assert_eq!(cleaned(&session, "bis freitag"), "Bis Freitag!");
+        assert_eq!(cleaned(&session, "bis montag"), "Bis montag.");
+        assert_eq!(worker.join().unwrap(), 2);
+    }
+
+    #[test]
+    fn typed_as_you_talk_waits_for_the_model_and_goes_in_once() {
+        let bridge = BridgeServer::start_on(0, 0, "en-US", false, "").expect("bridge");
+        let port = bridge.port();
+        let mut session = bridge_session(bridge, "see you on friday", true);
+        let (polish, model) = model_server("See you on Friday!");
+        session.polish = polish;
+        let stop = std::thread::spawn(move || {
+            wait_for_stop(port);
+            post_json(port, "/stopped", "{}");
+        });
+        let finished = finish_bridge(&mut session).unwrap();
+        stop.join().unwrap();
+        assert!(finished.insert.is_none());
+        assert_eq!(polished(&session, &finished.text, finished.text.clone()), "See you on Friday!");
+        model.join().unwrap();
+    }
+
+    #[test]
+    fn the_log_gets_no_words_from_a_server() {
+        for (err, logged) in [
+            ("Groq: The server refused (code 400): hello there", "Groq: The server refused (code 400)"),
+            ("Local speech server HTTP 500: hello there", "Local speech server HTTP 500"),
+            ("Local speech server HTTP 500.", "Local speech server HTTP 500."),
+            ("No audio was recorded.", "No audio was recorded."),
+        ] {
+            assert_eq!(without_server_words(err), logged);
+        }
+    }
+
+    #[test]
+    fn a_missing_setup_is_said_and_no_other_service_steps_in() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let config = AppConfig { lower_other_app_audio: false, speech: Choice::of(services::GOOGLE), ..AppConfig::default() };
+        let mut runtime = Runtime::new(Arc::new(Mutex::new(config)), Arc::default(), |event| events.borrow_mut().push(event));
+        runtime.handle(DictationCommand::StartHold);
+        assert!(runtime.is_idle());
+        drop(runtime);
+        assert!(events.into_inner().iter().any(|event| matches!(event, EngineEvent::Failed(text) if text.contains("Google Gemini needs an API key"))));
+        let config = AppConfig { cleanup: Choice::of("groq"), ..AppConfig::default() };
+        assert!(Polish::from(&config).is_err());
+    }
     #[test]
     fn finish_bridge_flushes_a_late_final_and_inserts_it() {
         let bridge = BridgeServer::start_on(0, 0, "en-US", false, "").expect("bridge");

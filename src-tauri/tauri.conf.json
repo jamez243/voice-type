@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Voice Type",
   "mainBinaryName": "VoiceType",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "identifier": "com.voicetyper.app",
   "build": {
     "frontendDist": "../dist",
@@ -57,6 +57,6 @@
     },
     "publisher": "Voice Type",
     "shortDescription": "Multilingual voice dictation for Windows",
-    "longDescription": "Dictate into any Windows app. Hold a shortcut to talk, double-tap for hands-free, or use a single-tap shortcut. Rambler cleanup and optional Gemini transcription are built in."
+    "longDescription": "Dictate into any Windows app. Hold a shortcut to talk, double-tap for hands-free, or use a single-tap shortcut. Choose who turns your voice into text and who cleans it up: your own PC or an online service."
   }
 }

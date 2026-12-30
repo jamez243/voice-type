@@ -1,8 +1,9 @@
+use super::online::trouble;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 
 pub fn gemini_prompt(language: &str) -> String {
     format!(
@@ -43,56 +44,28 @@ pub fn extract_gemini_text(value: &Value) -> String {
         .to_string()
 }
 
-pub fn transcribe_gemini(key: &str, language: &str, wav: &[u8]) -> Result<String, String> {
-    if wav.len() < 100 {
-        return Err("No audio was recorded.".into());
-    }
-    let key = key.trim();
-    if key.is_empty() {
-        return Err("Optional Gemini key is required for Gemini audio mode.".into());
-    }
-    let body = gemini_request_body(&gemini_prompt(language), wav);
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={}",
-        percent_encode(key)
-    );
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|err| format!("HTTP client error: {err}"))?;
-    let response = client
-        .post(&url)
-        .json(&body)
+/// Gemini's address for other apps ends in "/openai". Its speech format is beside that.
+pub fn transcribe_gemini(address: &str, model: &str, key: &str, language: &str, wav: &[u8]) -> Result<String, String> {
+    let base = address.strip_suffix("/openai").unwrap_or(address);
+    let response = crate::services::client(address, Duration::from_secs(60))
+        .map_err(|err| trouble(&err))?
+        .post(format!("{base}/models/{}:generateContent", percent_encode(model)))
+        .header("x-goog-api-key", key)
+        .json(&gemini_request_body(&gemini_prompt(language), wav))
         .send()
-        .map_err(|err| redact(&err.to_string()))?;
-    let status = response.status();
-    let text = response.text().map_err(|err| redact(&err.to_string()))?;
-    if !status.is_success() {
-        return Err(format!("Gemini API HTTP {}", status.as_u16()));
+        .map_err(|err| trouble(&err))?;
+    let status = response.status().as_u16();
+    let text = response.text().map_err(|err| trouble(&err))?;
+    if status != 200 {
+        return Err(ai_providers::refusal(status, &text, key));
     }
-    let parsed: Value = serde_json::from_str(&text)
-        .map_err(|_| "Gemini returned a response Voice Type could not read.".to_string())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| "the answer could not be read.".to_string())?;
     let transcript = extract_gemini_text(&parsed);
     if transcript.is_empty() {
-        return Err("Gemini returned no transcript.".into());
+        return Err("the answer held no text.".into());
     }
     Ok(transcript)
 }
-
-pub fn redact(message: &str) -> String {
-    let mut redacted = String::new();
-    let mut rest = message;
-    while let Some(index) = rest.find("key=") {
-        redacted.push_str(&rest[..index]);
-        redacted.push_str("key=REDACTED");
-        rest = &rest[index + 4..];
-        let end = rest.find(['&', ' ', '"', '\'']).unwrap_or(rest.len());
-        rest = &rest[end..];
-    }
-    redacted.push_str(rest);
-    redacted
-}
-
 fn percent_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
@@ -123,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_text_and_redacts_keys() {
+    fn extracts_text() {
         let value = json!({
             "candidates": [{
                 "content": { "parts": [{ "text": "  Hello there.  " }] }
@@ -131,16 +104,6 @@ mod tests {
         });
         assert_eq!(extract_gemini_text(&value), "Hello there.");
         assert_eq!(extract_gemini_text(&json!({})), "");
-        let err = redact("error calling https://example.test/generateContent?key=secret-value&x=1");
-        assert!(!err.contains("secret-value"));
-        assert!(err.contains("key=REDACTED"));
-    }
-
-    #[test]
-    fn rejects_empty_audio_without_calling_the_network() {
-        let err = transcribe_gemini("key", "en-US", b"tiny").unwrap_err();
-        assert!(err.contains("No audio"));
-        let err = transcribe_gemini("  ", "en-US", &vec![0; 120]).unwrap_err();
-        assert!(err.contains("Gemini key"));
+        assert_eq!(percent_encode("a/b?c"), "a%2Fb%3Fc");
     }
 }

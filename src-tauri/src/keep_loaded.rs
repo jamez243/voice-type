@@ -5,7 +5,8 @@
 //! takes a few hundredths of a second. This runs on its own thread, away from
 //! recording and typing.
 
-use crate::config::{AppConfig, VoiceMode};
+use crate::config::AppConfig;
+use crate::services::{Use, UNSLOTH};
 use crate::speech::{self, Load};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -26,10 +27,14 @@ struct Target {
 }
 
 fn target(config: &AppConfig) -> Option<Target> {
-    (config.keep_speech_model_loaded && config.voice_mode == VoiceMode::LocalUnsloth).then(|| Target {
-        endpoint: config.smart_format_endpoint.clone(),
-        model: config.local_asr_model.clone(),
-        api_key: config.smart_format_api_key.clone(),
+    if !config.keep_speech_model_loaded || config.speech.service() != UNSLOTH {
+        return None;
+    }
+    let server = config.speech.server(Use::Speech, UNSLOTH);
+    Some(Target {
+        endpoint: ai_providers::check_address(&server.address).ok()?,
+        model: server.model,
+        api_key: config.speech.key(UNSLOTH).into(),
     })
 }
 
@@ -129,6 +134,7 @@ fn run(config: &Mutex<AppConfig>, inbox: &Receiver<()>, session_locked: fn() -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::Choice;
 
     fn on(model: &str) -> Option<Target> {
         Some(Target { endpoint: "http://127.0.0.1:1/v1".into(), model: model.into(), api_key: String::new() })
@@ -161,11 +167,11 @@ mod tests {
     #[test]
     fn is_off_by_default_and_only_for_the_local_engine() {
         let mut config = AppConfig::default();
-        config.voice_mode = VoiceMode::LocalUnsloth;
+        config.speech = Choice::of(UNSLOTH);
         assert_eq!(target(&config), None);
         config.keep_speech_model_loaded = true;
-        assert_eq!(target(&config).unwrap().model, config.local_asr_model);
-        config.voice_mode = VoiceMode::Offline;
+        assert_eq!(target(&config).unwrap().model, speech::DEFAULT_ASR_MODEL);
+        config.speech = Choice::of("custom");
         assert_eq!(target(&config), None);
     }
 
@@ -227,8 +233,8 @@ mod tests {
     fn saving_the_settings_starts_it_right_away() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let mut settings = AppConfig::default();
-        settings.voice_mode = VoiceMode::LocalUnsloth;
-        settings.smart_format_endpoint = format!("http://{}/v1", server.server_addr());
+        settings.speech = Choice::of(UNSLOTH);
+        settings.speech.set_address(Use::Speech, UNSLOTH, &format!("http://{}/v1", server.server_addr())).unwrap();
         let config = Arc::new(Mutex::new(settings));
         let changed = spawn_with(config.clone(), || false);
         assert!(server.recv_timeout(Duration::from_millis(300)).unwrap().is_none());

@@ -2,7 +2,32 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import languages from "../shared/languages.json";
 
-type VoiceMode = "Multilingual" | "Offline" | "GeminiAudio" | "LocalUnsloth";
+type Use = "speech" | "cleanup";
+
+interface Choice {
+  service: string;
+  servers: Record<string, { address: string; model: string }>;
+  /** Which services have a key. The keys themselves never come to this page. */
+  savedKeys: string[];
+}
+
+interface Service {
+  id: string;
+  slot: string;
+  name: string;
+  server: boolean;
+  address: string;
+  hint: string;
+  needsKey: boolean;
+  model: string;
+}
+
+interface Info {
+  place: string;
+  leaves: boolean;
+  problem: string | null;
+  home: boolean;
+}
 
 interface Binding {
   vk: number;
@@ -13,24 +38,18 @@ interface Binding {
 }
 
 interface AppConfig {
-  voiceMode: VoiceMode;
+  speech: Choice;
+  cleanup: Choice;
+  cleanupTimeoutSecs: number;
+  info: Record<Use, Info>;
   voiceLanguage: string;
   autoInsertIntoApp: boolean;
-  ramblerCleanupEnabled: boolean;
-  s1MiniEnabled: boolean;
-  optionalGeminiKey: string;
   globalHotkey: Binding;
   singleTapHotkey: Binding | null;
   lowerOtherAppAudio: boolean;
   holdThresholdMs: number;
   doubleTapWindowMs: number;
   microphoneDevice: string;
-  smartFormattingEnabled: boolean;
-  smartFormatEndpoint: string;
-  smartFormatModel: string;
-  smartFormatApiKey: string;
-  smartFormatTimeoutSecs: number;
-  localAsrModel: string;
   keepSpeechModelLoaded: boolean;
   startWithWindows: boolean;
   settingsShown: boolean;
@@ -49,24 +68,21 @@ const CTRL_ALT_V: Binding = { vk: 0x56, ctrl: true, alt: true, shift: false, win
 
 function defaultConfig(): AppConfig {
   return {
-    voiceMode: "Multilingual",
+    speech: { service: "browser", servers: {}, savedKeys: [] },
+    cleanup: { service: "rules", servers: {}, savedKeys: [] },
+    cleanupTimeoutSecs: 5,
+    info: {
+      speech: { place: "", leaves: false, problem: null, home: false },
+      cleanup: { place: "", leaves: false, problem: null, home: false },
+    },
     voiceLanguage: "en-US",
     autoInsertIntoApp: true,
-    ramblerCleanupEnabled: true,
-    s1MiniEnabled: false,
-    optionalGeminiKey: "",
     globalHotkey: { ...CTRL_SHIFT_SPACE },
     singleTapHotkey: { ...CTRL_ALT_V },
     lowerOtherAppAudio: true,
     holdThresholdMs: 300,
     doubleTapWindowMs: 400,
     microphoneDevice: "",
-    smartFormattingEnabled: false,
-    smartFormatEndpoint: "http://127.0.0.1:8888/v1",
-    smartFormatModel: "local",
-    smartFormatApiKey: "",
-    smartFormatTimeoutSecs: 20,
-    localAsrModel: "qwen3-asr-0.6b",
     keepSpeechModelLoaded: false,
     startWithWindows: false,
     settingsShown: true,
@@ -139,9 +155,11 @@ const state = {
   error: "",
   tauri: Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__),
   devices: [] as string[],
-  formatTest: "",
-  asrModels: [] as string[],
-  asrError: "",
+  services: { speech: [], cleanup: [] } as Record<Use, Service[]>,
+  /** The answer to Test, or an error about the address or the key. */
+  note: { speech: "", cleanup: "" } as Record<Use, string>,
+  models: { speech: [], cleanup: [] } as Record<Use, string[]>,
+  typing: { speech: false, cleanup: false } as Record<Use, boolean>,
   micLevel: 0,
 };
 
@@ -232,29 +250,18 @@ function settingsHtml(): string {
           <div class="row">
             <div class="row-copy">
               <div class="row-title">Language</div>
-              <div class="row-sub">Used by every speech engine</div>
+              <div class="row-sub">Used by every speech service</div>
             </div>
             <div class="lang-box" data-ui="language">
               <input class="search" data-ui="language-search" value="${escapeAttr(state.langOpen ? state.query : languageName(state.draft.voiceLanguage))}" placeholder="Search languages" aria-label="Search languages" />
               <div class="lang-list" data-ui="language-list" ${state.langOpen ? "" : "hidden"}>${languageButtons()}</div>
             </div>
           </div>
-          <div class="row">
-            <div class="row-copy">
-              <div class="row-title">Engine</div>
-              <div class="row-sub">Local (Unsloth) keeps your speech on this PC, or on the server you choose. Multilingual uses Chrome or Edge, which send it to their online speech service. Gemini sends it to Google and needs a key. Windows speech sends it to Microsoft.</div>
-            </div>
-            <select class="select" data-field="voiceMode" aria-label="Voice engine">
-              ${option("Multilingual", "Multilingual (Chrome / Edge)", state.draft.voiceMode)}
-              ${option("LocalUnsloth", "Local (Unsloth)", state.draft.voiceMode)}
-              ${option("GeminiAudio", "Gemini audio", state.draft.voiceMode)}
-              ${option("Offline", "Windows speech (online)", state.draft.voiceMode)}
-            </select>
-          </div>
+          ${serviceHtml("speech", "Speech to text", "Who turns your voice into text")}
           <div class="row" data-ui="microphone">
             <div class="row-copy">
               <div class="row-title">Microphone input device</div>
-              <div class="row-sub">Used for local and Gemini recording, the live level meter, and the speech bridge profile</div>
+              <div class="row-sub">Records your voice. Chrome, Edge and Windows speech may use the system default instead</div>
             </div>
             <div class="mic-controls">
               <select class="select" data-field="microphoneDevice" aria-label="Microphone input device">
@@ -264,7 +271,6 @@ function settingsHtml(): string {
             </div>
           </div>
           ${micNote()}
-          ${asrModelField()}
           ${keepLoadedField()}
           <div class="row">
             <div class="row-copy">
@@ -273,51 +279,11 @@ function settingsHtml(): string {
             </div>
             ${switchHtml("auto", state.draft.autoInsertIntoApp)}
           </div>
-          <div class="row">
-            <div class="row-copy">
-              <div class="row-title">Rambler cleanup</div>
-              <div class="row-sub">Strip um/uh, fix stutters and self-corrections, lay out clear lists</div>
-            </div>
-            ${switchHtml("rambler", state.draft.ramblerCleanupEnabled)}
-          </div>
-          <div class="row">
-            <div class="row-copy">
-              <div class="row-title">S1-mini by Superwhisper</div>
-              <div class="row-sub">Cleans up English with a small local model. Load S1-mini in your local server first. If it is missing, slow, or changes what you said, Rambler cleanup is used. Turns smart formatting off.</div>
-            </div>
-            ${switchHtml("s1mini", state.draft.s1MiniEnabled)}
-          </div>
-          <div class="row" data-ui="smart-format">
-            <div class="row-copy">
-              <div class="row-title">Smart formatting (local LLM)</div>
-              <div class="row-sub">Turn a rambling spoken list into a heading and dashed items. Uses your local server, not a paid API.</div>
-            </div>
-            ${switchHtml("smart", state.draft.smartFormattingEnabled)}
-          </div>
-          <label class="stack">
-            <span class="label">Local model endpoint</span>
-            <input class="text-input" data-field="smartEndpoint" value="${escapeAttr(state.draft.smartFormatEndpoint)}" />
-          </label>
-          <label class="stack">
-            <span class="label">Local model name</span>
-            <input class="text-input" data-field="smartModel" value="${escapeAttr(state.draft.smartFormatModel)}" />
-          </label>
-          <label class="stack">
-            <span class="label">Optional local API key</span>
-            <input class="text-input" type="password" data-field="smartKey" autocomplete="off" value="${escapeAttr(state.draft.smartFormatApiKey)}" />
-          </label>
-          <label class="stack">
-            <span class="label">Smart formatting timeout (seconds)</span>
-            <input class="text-input" type="number" min="5" max="120" data-field="smartTimeout" value="${escapeAttr(String(state.draft.smartFormatTimeoutSecs))}" />
-          </label>
-          <div class="mic-controls">
-            <button class="ghost refresh-btn" type="button" data-action="test-llm">Test</button>
-            <span class="hint" data-ui="format-test">${escapeHtml(state.formatTest)}</span>
-          </div>
-          <label class="stack">
-            <span class="label">Optional Gemini key</span>
-            <input class="text-input" type="password" data-field="gemini" autocomplete="off" value="${escapeAttr(state.draft.optionalGeminiKey)}" />
-          </label>
+        </div>
+        <h2 class="section-title">Cleanup</h2>
+        <div class="group">
+          ${serviceHtml("cleanup", "Clean up the text", "Takes out um and uh, stutters and corrections, and lays out lists. A model's text is checked: if it is late or changes what you said, the built-in rules are used.")}
+          ${timeoutField()}
         </div>
         <p class="form-error" data-ui="settings-error">${escapeHtml(state.error)}</p>
         <p class="hint" data-ui="save-status">${escapeHtml(state.status)}</p>
@@ -337,8 +303,105 @@ function languageButtons(): string {
   return langs || "<button type='button' disabled>No matches</button>";
 }
 
-function option(value: VoiceMode, label: string, current: VoiceMode): string {
-  return `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`;
+function current(use: Use): Service | undefined {
+  return state.services[use].find((item) => item.id === state.draft[use].service);
+}
+
+function serverOf(use: Use, service: Service): { address: string; model: string } {
+  const saved = state.draft[use].servers[service.slot];
+  return { address: saved?.address || service.address, model: saved?.model || service.model };
+}
+
+function serviceHtml(use: Use, title: string, sub: string): string {
+  const service = current(use);
+  const options = (online: boolean): string =>
+    state.services[use]
+      .filter((item) => (item.needsKey || (use === "speech" && !item.server)) === online)
+      .map((item) => `<option value="${item.id}" ${item.id === service?.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`)
+      .join("");
+  const info = state.draft.info[use];
+  return `
+    <div class="row" data-ui="${use}-service">
+      <div class="row-copy">
+        <div class="row-title">${title}</div>
+        <div class="row-sub">${sub}</div>
+      </div>
+      <select class="select" data-service="${use}" aria-label="${title}">
+        <optgroup label="On this PC, or a server you choose">${options(false)}</optgroup>
+        <optgroup label="Online">${options(true)}</optgroup>
+      </select>
+    </div>
+    <div class="service" data-ui="${use}-panel">
+      <p class="place ${info.leaves ? "leaves" : ""}" data-ui="${use}-place">${escapeHtml(info.place)}</p>
+      <p class="form-error" data-ui="${use}-problem" ${info.problem ? "" : "hidden"}>${escapeHtml(problemText(info))}</p>
+      ${service?.server ? serverHtml(use, service) : ""}
+      <div class="mic-controls">
+        <button class="ghost refresh-btn" type="button" data-test="${use}">Test</button>
+        <span class="hint" role="status" data-ui="${use}-note">${escapeHtml(state.note[use])}</span>
+      </div>
+    </div>`;
+}
+
+function serverHtml(use: Use, service: Service): string {
+  const saved = state.draft[use].savedKeys.includes(service.slot);
+  const s1Mini = service.id === "s1-mini";
+  const model = s1Mini
+    ? `<p class="hint">For English. Load S1-mini in Unsloth first.</p>`
+    : `<div class="stack"><span class="label">Model</span><div class="mic-controls" data-ui="${use}-model">${modelHtml(use)}</div></div>`;
+  return `
+    <label class="stack">
+      <span class="label">Address</span>
+      <input class="text-input" data-address="${use}" spellcheck="false" value="${escapeAttr(serverOf(use, service).address)}" placeholder="${escapeAttr(service.hint)}" />
+    </label>
+    <div class="stack">
+      <span class="label">API key${service.needsKey ? "" : " (if the server wants one)"}</span>
+      <div class="mic-controls">
+        <input class="text-input" type="password" data-key="${use}" aria-label="API key" autocomplete="off" placeholder="${keyHint(saved)}" />
+        <button class="ghost refresh-btn" type="button" data-remove-key="${use}" ${saved ? "" : "hidden"}>Remove</button>
+      </div>
+    </div>
+    ${model}`;
+}
+
+/** The same words are shown while dictating, where "in Settings" helps. */
+function problemText(info: Info): string {
+  return (info.problem ?? "").replace(/ in Settings$/, ".");
+}
+
+function keyHint(saved: boolean): string {
+  return saved ? "Saved and encrypted. Type to replace it" : "No key saved";
+}
+
+/** A list when the server gave one. A name can always be typed instead. */
+function modelHtml(use: Use): string {
+  const service = current(use);
+  if (!service) return "";
+  const model = serverOf(use, service).model;
+  const names = [...state.models[use]];
+  const refresh = `<button class="ghost refresh-btn" type="button" data-models="${use}">List models</button>`;
+  if (names.length === 0 || state.typing[use]) {
+    return `<input class="text-input" data-model="${use}" aria-label="Model" spellcheck="false" value="${escapeAttr(model)}" placeholder="Type a model name" />${refresh}`;
+  }
+  if (!names.includes(model)) names.unshift(model);
+  const options = names
+    .map((name) => `<option value="${escapeAttr(name)}" ${name === model ? "selected" : ""}>${escapeHtml(name || "Choose a model")}</option>`)
+    .join("");
+  return `<select class="select" data-model="${use}" aria-label="Model">${options}<option value="${TYPE_A_NAME}">Type another name…</option></select>${refresh}`;
+}
+
+// Saved names are trimmed, so none can equal this.
+const TYPE_A_NAME = " type";
+
+function timeoutField(): string {
+  const service = current("cleanup");
+  if (!service?.server || service.id === "s1-mini") return "";
+  return `<label class="row">
+    <span class="row-copy">
+      <span class="row-title">Longest wait</span>
+      <span class="row-sub">Seconds to wait for the model before the built-in rules are used (2 to 30)</span>
+    </span>
+    <input class="text-input seconds" type="number" min="2" max="30" data-field="cleanupTimeout" value="${state.draft.cleanupTimeoutSecs}" />
+  </label>`;
 }
 
 function micOptions(): string {
@@ -354,35 +417,13 @@ function micOptions(): string {
 
 function micNote(): string {
   const specific = Boolean(state.draft.microphoneDevice);
-  const bridgeOrOffline = state.draft.voiceMode === "Multilingual" || state.draft.voiceMode === "Offline";
+  const bridgeOrOffline = ["browser", "windows"].includes(state.draft.speech.service);
   if (!specific || !bridgeOrOffline) return "";
-  return `<p class="hint mic-note" data-ui="mic-note">This microphone is passed to the speech bridge profile and the live level meter. Local (Unsloth) and Gemini audio use it directly.</p>`;
-}
-
-function asrModelField(): string {
-  if (state.draft.voiceMode !== "LocalUnsloth") return "";
-  const selected = state.draft.localAsrModel || "qwen3-asr-0.6b";
-  const names = [...state.asrModels];
-  if (selected && !names.includes(selected)) names.unshift(selected);
-  const note = state.asrError ? `<span class="hint" data-ui="asr-note">${escapeHtml(state.asrError)}</span>` : "";
-  if (state.asrModels.length === 0) {
-    return `<label class="stack">
-      <span class="label">Local speech model</span>
-      <input class="text-input" data-field="asrModel" value="${escapeAttr(selected)}" />
-      ${note}
-    </label>`;
-  }
-  const options = names
-    .map((name) => `<option value="${escapeAttr(name)}" ${name === selected ? "selected" : ""}>${escapeHtml(name)}</option>`)
-    .join("");
-  return `<label class="stack">
-    <span class="label">Local speech model</span>
-    <select class="select" data-field="asrModel" aria-label="Local speech model">${options}</select>
-  </label>`;
+  return `<p class="hint mic-note" data-ui="mic-note">Chrome, Edge and Windows speech may ignore this choice. The other services record from it directly.</p>`;
 }
 
 function keepLoadedField(): string {
-  if (state.draft.voiceMode !== "LocalUnsloth") return "";
+  if (state.draft.speech.service !== "unsloth") return "";
   return `<div class="row" data-ui="keep-loaded">
     <div class="row-copy">
       <div class="row-title">Keep the speech model loaded</div>
@@ -441,15 +482,6 @@ function bind(): void {
       const name = button.dataset.switch;
       if (name === "duck") state.draft.lowerOtherAppAudio = on;
       if (name === "auto") state.draft.autoInsertIntoApp = on;
-      if (name === "rambler") state.draft.ramblerCleanupEnabled = on;
-      if (name === "smart") {
-        state.draft.smartFormattingEnabled = on;
-        if (on) state.draft.s1MiniEnabled = false;
-      }
-      if (name === "s1mini") {
-        state.draft.s1MiniEnabled = on;
-        if (on) state.draft.smartFormattingEnabled = false;
-      }
       if (name === "keepLoaded") state.draft.keepSpeechModelLoaded = on;
       if (name === "startup") state.draft.startWithWindows = on;
       render();
@@ -483,27 +515,13 @@ function bind(): void {
       void persistDraft();
     });
   });
-  const mode = document.querySelector<HTMLSelectElement>("[data-field='voiceMode']");
-  mode?.addEventListener("change", () => {
-    state.draft.voiceMode = mode.value as VoiceMode;
-    render();
+  bindServices();
+  const timeout = document.querySelector<HTMLInputElement>("[data-field='cleanupTimeout']");
+  timeout?.addEventListener("change", () => {
+    const parsed = Math.round(Number(timeout.value));
+    state.draft.cleanupTimeoutSecs = Math.min(30, Math.max(2, parsed || 5));
+    timeout.value = String(state.draft.cleanupTimeoutSecs);
     void persistDraft();
-    if (state.draft.voiceMode === "LocalUnsloth") void refreshAsrModels();
-  });
-  const asrModel = document.querySelector<HTMLInputElement | HTMLSelectElement>("[data-field='asrModel']");
-  asrModel?.addEventListener("change", () => {
-    state.draft.localAsrModel = asrModel.value;
-    void persistDraft();
-  });
-  asrModel?.addEventListener("input", () => {
-    state.draft.localAsrModel = asrModel.value;
-    schedulePersist();
-  });
-  const smartTimeout = document.querySelector<HTMLInputElement>("[data-field='smartTimeout']");
-  smartTimeout?.addEventListener("input", () => {
-    const parsed = Number(smartTimeout.value);
-    if (Number.isFinite(parsed)) state.draft.smartFormatTimeoutSecs = parsed;
-    schedulePersist();
   });
   const statusIndicator = document.querySelector<HTMLSelectElement>("[data-field='statusIndicator']");
   statusIndicator?.addEventListener("change", () => {
@@ -516,26 +534,165 @@ function bind(): void {
     render();
     void persistDraft();
   });
-  const gemini = document.querySelector<HTMLInputElement>("[data-field='gemini']");
-  gemini?.addEventListener("input", () => {
-    state.draft.optionalGeminiKey = gemini.value;
-    schedulePersist();
+}
+
+function each<T extends HTMLElement>(name: string, act: (element: T, use: Use) => void): void {
+  document.querySelectorAll<T>(`[data-${name}]`).forEach((element) => {
+    act(element, element.getAttribute(`data-${name}`) === "speech" ? "speech" : "cleanup");
   });
-  const smartEndpoint = document.querySelector<HTMLInputElement>("[data-field='smartEndpoint']");
-  smartEndpoint?.addEventListener("input", () => {
-    state.draft.smartFormatEndpoint = smartEndpoint.value;
-    schedulePersist();
+}
+
+function bindServices(): void {
+  each<HTMLSelectElement>("service", (select, use) => {
+    select.addEventListener("change", () => void chooseService(use, select.value));
   });
-  const smartModel = document.querySelector<HTMLInputElement>("[data-field='smartModel']");
-  smartModel?.addEventListener("input", () => {
-    state.draft.smartFormatModel = smartModel.value;
-    schedulePersist();
+  // On "change", so that a half-typed address is never saved and never drops the key.
+  each<HTMLInputElement>("address", (input, use) => {
+    input.addEventListener("change", () => void change(use, "set_address", { address: input.value }));
   });
-  const smartKey = document.querySelector<HTMLInputElement>("[data-field='smartKey']");
-  smartKey?.addEventListener("input", () => {
-    state.draft.smartFormatApiKey = smartKey.value;
-    schedulePersist();
+  each<HTMLInputElement>("key", (input, use) => {
+    input.addEventListener("change", () => {
+      if (input.value.trim()) void change(use, "set_key", { address: addressShown(use), key: input.value });
+    });
   });
+  each("remove-key", (button, use) => {
+    button.addEventListener("click", () => void change(use, "set_key", { address: addressShown(use), key: "" }));
+  });
+  each("test", (button, use) => {
+    button.addEventListener("click", () => void testService(use));
+  });
+  bindModels();
+}
+
+function bindModels(): void {
+  each<HTMLInputElement | HTMLSelectElement>("model", (field, use) => {
+    field.onchange = () => {
+      const service = current(use);
+      if (!service) return;
+      if (field.value === TYPE_A_NAME) {
+        state.typing[use] = true;
+        showModels(use);
+        document.querySelector<HTMLInputElement>(`[data-model='${use}']`)?.select();
+        return;
+      }
+      state.draft[use].servers[service.slot] = {
+        address: state.draft[use].servers[service.slot]?.address ?? "",
+        model: field.value.trim(),
+      };
+      state.note[use] = "";
+      void persistDraft();
+    };
+  });
+  each("models", (button, use) => {
+    button.onclick = () => void listModels(use, true);
+  });
+}
+
+function addressShown(use: Use): string {
+  return document.querySelector<HTMLInputElement>(`[data-address='${use}']`)?.value ?? "";
+}
+
+/** Updates one service's lines in place. A full redraw could swallow a click. */
+function showService(use: Use): void {
+  const service = current(use);
+  const info = state.draft.info[use];
+  const part = <T extends HTMLElement>(name: string): T | null => document.querySelector<T>(`[data-ui='${use}-${name}']`);
+  const place = part("place");
+  if (place) {
+    place.textContent = info.place;
+    place.classList.toggle("leaves", info.leaves);
+  }
+  const problem = part("problem");
+  if (problem) {
+    problem.textContent = problemText(info);
+    problem.hidden = !info.problem;
+  }
+  const note = part("note");
+  if (note) note.textContent = state.note[use];
+  if (!service?.server) return;
+  const saved = state.draft[use].savedKeys.includes(service.slot);
+  const key = document.querySelector<HTMLInputElement>(`[data-key='${use}']`);
+  if (key) key.placeholder = keyHint(saved);
+  const remove = document.querySelector<HTMLElement>(`[data-remove-key='${use}']`);
+  if (remove) remove.hidden = !saved;
+}
+
+function showModels(use: Use): void {
+  const slot = document.querySelector<HTMLElement>(`[data-ui='${use}-model']`);
+  if (!slot) return;
+  slot.innerHTML = modelHtml(use);
+  bindModels();
+}
+
+async function chooseService(use: Use, id: string): Promise<void> {
+  state.draft[use].service = id;
+  state.models[use] = [];
+  state.typing[use] = false;
+  state.note[use] = "";
+  await persistDraft();
+  render();
+  await listModels(use, false);
+}
+
+/** Saves an address or a key. The app decides what that does to the other. */
+async function change(use: Use, command: string, values: Record<string, string>): Promise<void> {
+  const service = current(use);
+  if (!state.tauri || !service) return;
+  await persistDraft();
+  try {
+    await inOrder(async () => {
+      const view = await invoke<AppConfig>(command, { part: use, service: service.id, ...values });
+      state.config = view;
+      state.draft[use] = structuredClone(view[use]);
+      state.draft.info = view.info;
+    });
+    state.note[use] = "";
+    const field = document.querySelector<HTMLInputElement>(command === "set_key" ? `[data-key='${use}']` : `[data-address='${use}']`);
+    if (field && current(use)?.id === service.id) field.value = command === "set_key" ? "" : serverOf(use, service).address;
+  } catch (err) {
+    state.note[use] = String(err);
+  }
+  showService(use);
+  if (!state.note[use]) await listModels(use, command === "set_key" && Boolean(values.key));
+}
+
+/** Lists by itself only from servers at home. Others are asked after a key or a click. */
+async function listModels(use: Use, asked: boolean): Promise<void> {
+  const service = current(use);
+  if (!state.tauri || !service?.server || service.id === "s1-mini") return;
+  if (!asked && !state.draft.info[use].home) return;
+  let names: string[] = [];
+  try {
+    await saved;
+    names = await invoke<string[]>("list_models", { part: use });
+    if (asked) state.note[use] = names.length ? "" : "The server listed no models. Type a name.";
+  } catch (err) {
+    if (asked) state.note[use] = String(err);
+  }
+  if (current(use)?.id !== service.id) return;
+  state.models[use] = names;
+  if (asked) state.typing[use] = false;
+  const field = document.querySelector(`[data-model='${use}']`);
+  if (field !== document.activeElement) showModels(use);
+  showService(use);
+}
+
+async function testService(use: Use): Promise<void> {
+  const service = state.draft[use].service;
+  state.note[use] = "Testing…";
+  showService(use);
+  let note = "Test runs in the desktop app.";
+  if (state.tauri) {
+    try {
+      await saved;
+      note = await invoke<string>("test_service", { part: use });
+    } catch (err) {
+      note = String(err);
+    }
+  }
+  if (state.draft[use].service !== service) return;
+  state.note[use] = note;
+  showService(use);
 }
 
 async function onAction(action: string): Promise<void> {
@@ -543,9 +700,6 @@ async function onAction(action: string): Promise<void> {
     case "refresh-mics":
       await refreshDevices();
       render();
-      break;
-    case "test-llm":
-      await testLocalModel();
       break;
     case "satinbar-page":
       if (!state.tauri) break;
@@ -588,7 +742,8 @@ async function reloadSettings(): Promise<void> {
   void refreshDevices().then(() => {
     if (state.view === "settings" && !editingField()) render();
   });
-  void refreshAsrModels();
+  void listModels("speech", false);
+  void listModels("cleanup", false);
 }
 
 function editingField(): boolean {
@@ -598,44 +753,6 @@ function editingField(): boolean {
     active instanceof HTMLTextAreaElement ||
     active instanceof HTMLSelectElement
   );
-}
-
-async function testLocalModel(): Promise<void> {
-  state.formatTest = "Testing…";
-  render();
-  if (!state.tauri) {
-    state.formatTest = "Test runs in the desktop app.";
-    render();
-    return;
-  }
-  try {
-    state.formatTest = await invoke<string>("test_smart_format", {
-      endpoint: state.draft.smartFormatEndpoint,
-      model: state.draft.smartFormatModel,
-      apiKey: state.draft.smartFormatApiKey,
-    });
-  } catch (err) {
-    state.formatTest = String(err);
-  }
-  render();
-}
-
-async function refreshAsrModels(): Promise<void> {
-  if (!state.tauri || state.draft.voiceMode !== "LocalUnsloth") {
-    state.asrModels = [];
-    return;
-  }
-  try {
-    state.asrModels = await invoke<string[]>("list_asr_models", {
-      endpoint: state.draft.smartFormatEndpoint,
-      apiKey: state.draft.smartFormatApiKey,
-    });
-    state.asrError = state.asrModels.length ? "" : "The server lists no speech models. Type the name of the one to use.";
-  } catch (err) {
-    state.asrModels = [];
-    state.asrError = String(err);
-  }
-  if (state.view === "settings" && !editingField()) render();
 }
 
 async function refreshDevices(): Promise<void> {
@@ -660,14 +777,13 @@ function assignBinding(binding: Binding): void {
   void persistDraft();
 }
 
-let persistTimer: number | undefined;
+/** The last save. Saves run one after another, and tests wait for them. */
+let saved: Promise<void> = Promise.resolve();
 
-function schedulePersist(): void {
-  if (persistTimer !== undefined) window.clearTimeout(persistTimer);
-  persistTimer = window.setTimeout(() => {
-    persistTimer = undefined;
-    void persistDraft();
-  }, 250);
+function inOrder(save: () => Promise<void>): Promise<void> {
+  const next = saved.then(save);
+  saved = next.catch(() => undefined);
+  return next;
 }
 
 async function persistDraft(): Promise<void> {
@@ -679,7 +795,13 @@ async function persistDraft(): Promise<void> {
   }
   if (state.tauri) {
     try {
-      state.config = await invoke<AppConfig>("save_config", { config: draft });
+      await inOrder(async () => {
+        const view = await invoke<AppConfig>("save_config", { config: draft });
+        state.config = view;
+        state.draft.info = view.info;
+      });
+      showService("speech");
+      showService("cleanup");
     } catch (err) {
       state.error = String(err);
       render();
@@ -723,6 +845,7 @@ window.addEventListener("keydown", (event) => {
 async function boot(): Promise<void> {
   if (state.tauri) {
     try {
+      state.services = await invoke<Record<Use, Service[]>>("list_services");
       state.config = await invoke<AppConfig>("get_config");
     } catch {
       state.config = defaultConfig();
@@ -764,6 +887,8 @@ async function boot(): Promise<void> {
     );
     unlisten.push(
       await listen("persist-settings", () => {
+        // Leaving a field saves what was typed in it.
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         void persistDraft();
       }),
     );
@@ -779,7 +904,8 @@ async function boot(): Promise<void> {
     void refreshDevices().then(() => {
       if (!editingField()) render();
     });
-    void refreshAsrModels();
+    void listModels("speech", false);
+    void listModels("cleanup", false);
   }
   render();
 }

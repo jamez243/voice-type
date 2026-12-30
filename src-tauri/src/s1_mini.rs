@@ -69,7 +69,7 @@ pub fn clean(settings: &Settings, spoken: &str, rules: &str, budget: Duration) -
         .filter(|left| !left.is_zero())
         .ok_or("too slow")?;
     let reply = send(
-        client(left)?.post(crate::format::chat_url(&settings.endpoint)).json(&request_body(&model, spoken)),
+        client(settings, left)?.post(format!("{}/chat/completions", settings.endpoint)).json(&request_body(&model, spoken)),
         settings,
     )?;
     let cleaned = read_reply(&reply, &model)?;
@@ -128,9 +128,7 @@ fn known_model(settings: &Settings) -> Option<Option<Result<String, Reason>>> {
 }
 
 fn loaded_model(settings: &Settings, timeout: Duration) -> Result<String, Reason> {
-    let base = crate::format::chat_url(&settings.endpoint);
-    let url = format!("{}/models", base.trim_end_matches("/chat/completions"));
-    let models = send(client(timeout)?.get(url), settings)?;
+    let models = send(client(settings, timeout)?.get(format!("{}/models", settings.endpoint)), settings)?;
     find_loaded(&models).ok_or("S1-mini is not loaded")
 }
 
@@ -143,11 +141,8 @@ fn find_loaded(models: &Value) -> Option<String> {
     })
 }
 
-fn client(timeout: Duration) -> Result<reqwest::blocking::Client, Reason> {
-    reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|_| "no connection")
+fn client(settings: &Settings, timeout: Duration) -> Result<reqwest::blocking::Client, Reason> {
+    crate::services::client(&settings.endpoint, timeout).map_err(|_| "no connection")
 }
 
 fn send(request: reqwest::blocking::RequestBuilder, settings: &Settings) -> Result<Value, Reason> {

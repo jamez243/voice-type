@@ -26,7 +26,7 @@ jobs:
       - name: Build the settings page
         run: npm run build
       - name: Test
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --workspace --manifest-path src-tauri/Cargo.toml
       - name: Build the installer
         run: npm run tauri build
       - name: Upload installer
