@@ -176,9 +176,23 @@ fn level_from_bits(bits: u32) -> f32 {
     f32::from_bits(bits).clamp(0.0, 1.0)
 }
 
+/// cpal makes one Windows audio object, keeps it for good, and lets COM go when
+/// the thread that made it ends. Windows may then unload the code behind that
+/// object, and the next use crashes. This keeps COM up until Voice Type quits.
+#[cfg(target_os = "windows")]
+fn audio_host() -> cpal::Host {
+    static KEEP_COM: std::sync::Once = std::sync::Once::new();
+    KEEP_COM.call_once(|| {
+        if let Err(err) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            crate::log::warn(format!("Windows could not keep COM loaded: {err}"));
+        }
+    });
+    cpal::default_host()
+}
+
 #[cfg(target_os = "windows")]
 fn list_windows_devices() -> Vec<String> {
-    let host = cpal::default_host();
+    let host = audio_host();
     let Ok(devices) = host.input_devices() else {
         return Vec::new();
     };
@@ -187,7 +201,7 @@ fn list_windows_devices() -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 fn open_input_device(requested: Option<&str>) -> Result<(cpal::Device, String), String> {
-    let host = cpal::default_host();
+    let host = audio_host();
     let wanted = requested.map(str::trim).filter(|name| !name.is_empty());
     if let Some(wanted) = wanted {
         if let Ok(devices) = host.input_devices() {
@@ -408,6 +422,15 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(5));
         let done = std::thread::spawn(|| 7);
         assert_eq!(join_within(done, PATIENCE).unwrap().unwrap(), 7);
+    }
+
+    /// cpal keeps one Windows audio object for good, made on whichever thread asks first.
+    #[test]
+    fn microphones_can_be_listed_after_the_first_thread_has_ended() {
+        for _ in 0..5 {
+            assert!(std::thread::spawn(list_input_devices).join().is_ok());
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
