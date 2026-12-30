@@ -2,13 +2,13 @@
 
 Voice Type types what you say into any Windows app. Hold a shortcut, talk, and let go. It fixes "um", repeated words and corrections such as "Tuesday, no, Wednesday", and lays out spoken lists.
 
-It can run fully on your own PC with a local speech model. It shows its status in [Smooth](#smooth) or in Windows notifications.
+It can run fully on your own PC with a local speech model. It shows its status in [Satinbar](#satinbar) (formerly Smooth) or in Windows notifications.
 
 ![The Dictation settings: a shortcut to hold, a shortcut to tap, and switches for other apps' audio, starting with Windows and the status display](docs/settings-dictation.png)
 
 ## Install
 
-1. Download `VoiceType_1.0.0_x64-setup.exe` from the [release page](https://github.com/jamez243/voice-type/releases) and run it. It installs for your user only and needs no administrator rights.
+1. Download `VoiceType_1.0.1_x64-setup.exe` from the [release page](https://github.com/jamez243/voice-type/releases) and run it. It installs for your user only and needs no administrator rights.
 2. The installer is not signed, so Windows SmartScreen may warn you. Compare its SHA-256 with the one on the release page, then choose **More info** and **Run anyway**.
 3. Settings opens the first time. After that, Voice Type starts hidden in the tray.
 
@@ -54,11 +54,11 @@ If the server is closed, the model is not loaded, or a key is missing, Voice Typ
 - Your voice goes only where the table above says. Cleanup with S1-mini and smart formatting send the text to the server address you set, and nowhere else.
 - Recordings stay in memory and are not saved. The log never holds what you said or your keys. The last dictation can be copied from the tray menu until you quit.
 - API keys are encrypted with Windows' own data protection, so only your Windows account on this PC can read them.
-- Smooth gets fixed status words such as "Listening…", never your text.
+- Satinbar gets fixed status words such as "Listening…", never your text.
 
-## Smooth
+## Satinbar
 
-Smooth is a Windows taskbar app. If it is running, Voice Type shows "Listening…", "Transcribing…" and "Done" there for as long as each step takes. There is nothing to set up. Without Smooth you get quiet Windows notifications, or nothing if you turn **Status indicator** off.
+[Satinbar][satinbar] is a separate Windows taskbar app. If it is running, Voice Type shows "Listening…", "Transcribing…" and "Done" there for as long as each step takes. There is nothing to set up. Without Satinbar you get quiet Windows notifications, or nothing if you turn **Status indicator** off.
 
 ## Shortcuts
 
@@ -70,7 +70,7 @@ Smooth is a Windows taskbar app. If it is running, Voice Type shows "Listening�
 - **Multilingual** listens through a hidden Chrome or Edge window and the Web Speech API. It uses its own browser profile under `%LOCALAPPDATA%\VoiceTyper\bridge-profile`.
 - **Local (Unsloth)** asks for the speech model as soon as you press the key, so it loads while you talk. Unsloth Studio unloads it after five idle minutes. **Keep the speech model loaded** asks for it every four minutes instead. That holds the memory the whole time, about 2 GB, and pauses while the PC is locked or asleep. It is off by default.
 - Settings and logs are in folders called `VoiceTyper`, the app's first name.
-- **Status indicator** defaults to Smooth pill. Voice Type talks to Smooth directly over the named pipe `\\.\pipe\smooth-status-v1`, so "Listening…" stays up for as long as the key is held. The pipe opens when recording starts and closes when the dictation ends; a closed pipe clears the pill. Only fixed status words are sent, never dictated text. If the pipe is missing, busy, refuses, breaks, or does not answer within 100 ms, that dictation uses Windows notifications instead: a quiet toast for "Listening…", "Transcribing…" and "Done", and a short toast on errors such as no transcript, an engine failure, or a paste failure. It removes "Done" after 2 seconds and an error after 10, and clears anything left over when it starts. Windows drops a leftover after 10 minutes in any case. Toasts use `SuppressPopup`, so Windows does not show its own banner; Smooth reads the notification from the Action Center. A new step shows at once; repeats and errors wait up to 2.5 seconds. Set the indicator to Off to disable these notifications.
+- **Status indicator** defaults to Satinbar. Voice Type talks to Satinbar directly over the named pipe `\\.\pipe\smooth-status-v1`, so "Listening…" stays up for as long as the key is held. The pipe opens when recording starts and closes when the dictation ends; a closed pipe clears the pill. Only fixed status words are sent, never dictated text. If the pipe is missing, busy, refuses, breaks, or does not answer within 100 ms, that dictation uses Windows notifications instead: a quiet toast for "Listening…", "Transcribing…" and "Done", and a short toast on errors such as no transcript, an engine failure, or a paste failure. It removes "Done" after 2 seconds and an error after 10, and clears anything left over when it starts. Windows drops a leftover after 10 minutes in any case. Toasts use `SuppressPopup`, so Windows does not show its own banner; Satinbar reads the notification from the Action Center. A new step shows at once; repeats and errors wait up to 2.5 seconds. Set the indicator to Off to disable these notifications.
 - **Rambler cleanup** removes fillers, repeated words, and self-corrections, then adds sentence punctuation. It can be turned off. In the local and Gemini modes it also lays out lists that are spoken with plain cues, such as "first, … second, … third, …", "number one … number two …", "bullet …", "next item …", and "new line". This uses rules only, with no language model, and leaves the text alone when it is unsure.
 - **S1-mini by Superwhisper** is an optional cleanup model for English, used in the local and Gemini modes. Voice Type does not include it: load `superwhisper/s1-mini-GGUF` in the local server. Voice Type asks for it by name, and only when the server says it is already loaded. It waits at most 1.5 seconds, and dictations over 90 words go straight to the Rambler result. It uses the Rambler result instead if S1-mini is not loaded, is slow, or drops words without a spoken correction, loses or adds a negation, adds words, or changes a number, and for spoken addresses and paths. The log says which one was used and why, never the text. Turning it on turns smart formatting off. S1-mini has its own license; see `licenses/s1-mini/`.
 - **Smart formatting** is optional and uses a local OpenAI-compatible server, not a paid API. After Rambler cleanup, Voice Type can turn a rambling spoken list into a heading and dashed items. Ordinary sentences stay as cleaned text. The default endpoint is `http://127.0.0.1:8888/v1` and the default model is `local`. The request asks for the lowest reasoning level the model advertises, or `low` if the server does not say, and still asks the model not to think. The default timeout is 20 seconds and can be changed in Settings. When the toggle is on, Voice Type sends a short warm-up request at startup and after Settings are saved so the first dictation is less likely to pay the cold-start cost. While the toggle is on, phrases are held until dictation ends, then the full text is formatted and pasted once so a list is not split across live inserts. Formatting still happens before the paste. If the server is down, times out, or returns only reasoning text, Voice Type pastes the Rambler result so the dictation is not lost. Turn the toggle on in Settings; it starts off.
@@ -113,10 +113,12 @@ After a change to the libraries, run `node scripts/third-party.mjs` to renew `TH
 - `src-tauri/src/speech/` selects the multilingual bridge, local Unsloth transcription, Gemini, or Windows speech.
 - `src-tauri/src/audio/` captures the microphone and ducks other apps.
 - `src-tauri/src/platform.rs` inserts text and restores the clipboard.
-- `src-tauri/src/smooth.rs` is the direct link to Smooth's pill and holds its message format.
+- `src-tauri/src/smooth.rs` is the direct link to Satinbar's pill and holds its message format.
 - `src-tauri/src/toast.rs` picks the link or Windows notifications for each dictation, and throttles the notifications.
 - `shared/languages.json` is the language list used by the interface and the Rust crate.
 
 ## Licence
 
 Voice Type is under the [MIT licence](LICENSE). The libraries inside it are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). S1-mini by Superwhisper is a separate download with its own licence; see `licenses/s1-mini/`.
+
+[satinbar]: https://github.com/jamez243/satinbar

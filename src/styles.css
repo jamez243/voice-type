@@ -26,6 +26,7 @@ body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 [hidden] { display: none !important; }
+.link { border: 0; padding: 0; background: none; color: var(--accent-2); text-decoration: underline; }
 
 .shell {
   max-width: 64rem;

@@ -219,10 +219,10 @@ function settingsHtml(): string {
           <div class="row" data-ui="status-indicator">
             <div class="row-copy">
               <div class="row-title">Status indicator</div>
-              <div class="row-sub">Shows Listening and Transcribing in Smooth, or as a quiet Windows notification if Smooth has no direct link. Off shows no status.</div>
+              <div class="row-sub">Shows Listening and Transcribing in <button type="button" class="link" data-action="satinbar-page" title="Open the Satinbar page in your browser">Satinbar</button>, or as a quiet Windows notification if Satinbar has no direct link. Off shows no status.</div>
             </div>
             <select class="select" data-field="statusIndicator" aria-label="Status indicator">
-              <option value="smoothPill" ${state.draft.statusIndicator === "smoothPill" ? "selected" : ""}>Smooth pill</option>
+              <option value="smoothPill" ${state.draft.statusIndicator === "smoothPill" ? "selected" : ""}>Satinbar</option>
               <option value="off" ${state.draft.statusIndicator === "off" ? "selected" : ""}>Off</option>
             </select>
           </div>
@@ -546,6 +546,15 @@ async function onAction(action: string): Promise<void> {
       break;
     case "test-llm":
       await testLocalModel();
+      break;
+    case "satinbar-page":
+      if (!state.tauri) break;
+      try {
+        await invoke("open_satinbar_page");
+      } catch (err) {
+        state.error = String(err);
+        render();
+      }
       break;
     case "record":
       state.recording = true;

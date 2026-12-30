@@ -1,7 +1,7 @@
-//! The direct link to Smooth's taskbar pill: one named pipe per dictation.
+//! The direct link to Satinbar's taskbar pill: one named pipe per dictation.
 //! The message format lives only in this file.
 //!
-//! Each message is one line of JSON and Smooth answers each line. A closed pipe
+//! Each message is one line of JSON and Satinbar answers each line. A closed pipe
 //! clears the pill, so a crash here never leaves "Listening…" on screen.
 //! Only fixed status words are sent, never dictated text.
 
@@ -11,6 +11,10 @@ use serde_json::json;
 use std::time::Duration;
 
 pub const PIPE: &str = r"\\.\pipe\smooth-status-v1";
+
+/// Satinbar's page, the only address the app opens in a browser. The README
+/// has it once too, at the end.
+pub const PAGE: &str = "https://github.com/jamez243/satinbar";
 /// Opening the pipe and getting an answer must fit in this, or the dictation
 /// uses Windows notifications instead.
 const ANSWER_WITHIN: Duration = Duration::from_millis(100);
@@ -56,8 +60,8 @@ impl Message<'_> {
 fn check_answer(line: &[u8]) -> Result<(), String> {
     match serde_json::from_slice::<serde_json::Value>(line) {
         Ok(value) if value["ok"] == true => Ok(()),
-        Ok(value) if value["ok"] == false => Err("Smooth refused the message".into()),
-        _ => Err("Smooth sent an unknown answer".into()),
+        Ok(value) if value["ok"] == false => Err("Satinbar refused the message".into()),
+        _ => Err("Satinbar sent an unknown answer".into()),
     }
 }
 
@@ -103,8 +107,8 @@ mod pipe {
     }
 
     impl Link {
-        /// `expected`: Smooth served the last dictation, so a missing pipe may
-        /// only be Smooth getting ready for the next one.
+        /// `expected`: Satinbar served the last dictation, so a missing pipe may
+        /// only be Satinbar getting ready for the next one.
         pub fn open(name: &str, first: Message, expected: bool) -> Result<Self, String> {
             let deadline = Instant::now() + ANSWER_WITHIN;
             let wide = HSTRING::from(name);
@@ -127,7 +131,7 @@ mod pipe {
                         let retry = err.code() == ERROR_PIPE_BUSY.to_hresult()
                             || expected && err.code() == ERROR_FILE_NOT_FOUND.to_hresult();
                         if !retry || Instant::now() >= deadline {
-                            return Err("Smooth's status pipe is not there".into());
+                            return Err("Satinbar's status pipe is not there".into());
                         }
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -145,7 +149,7 @@ mod pipe {
             self.exchange(message, Instant::now() + ANSWER_WITHIN)
         }
 
-        /// False once Smooth has closed its end, such as after a crash.
+        /// False once Satinbar has closed its end, such as after a crash.
         pub fn alive(&self) -> bool {
             unsafe { PeekNamedPipe(*self.pipe, None, 0, None, None, None) }.is_ok()
         }
@@ -174,7 +178,7 @@ mod pipe {
                     return check_answer(&answer[..end]);
                 }
                 if answer.len() > MAX_LINE {
-                    return Err("Smooth's answer is too long".into());
+                    return Err("Satinbar's answer is too long".into());
                 }
             }
         }
@@ -186,7 +190,7 @@ mod pipe {
             start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> windows::core::Result<()>,
         ) -> Result<usize, String> {
             let mut io = OVERLAPPED { hEvent: *self.event, ..Default::default() };
-            let closed = |_| "Smooth closed the pipe".to_string();
+            let closed = |_| "Satinbar closed the pipe".to_string();
             if let Err(err) = start(*self.pipe, &mut io) {
                 if err.code() != ERROR_IO_PENDING.to_hresult() {
                     return Err(closed(err));
@@ -201,11 +205,11 @@ mod pipe {
             let mut moved = 0;
             let result = unsafe { GetOverlappedResult(*self.pipe, &io, &mut moved, true) };
             if !in_time {
-                return Err("Smooth did not answer in time".into());
+                return Err("Satinbar did not answer in time".into());
             }
             result.map_err(closed)?;
             if moved == 0 {
-                return Err("Smooth closed the pipe".into());
+                return Err("Satinbar closed the pipe".into());
             }
             Ok(moved as usize)
         }
@@ -215,6 +219,13 @@ mod pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_is_a_plain_github_address() {
+        let path = PAGE.strip_prefix("https://github.com/jamez243/").unwrap();
+        assert!(!path.is_empty());
+        assert!(path.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    }
 
     #[test]
     fn lines_match_the_agreed_format() {
@@ -247,7 +258,7 @@ mod tests {
     }
 }
 
-/// A stand-in for Smooth that tests can script.
+/// A stand-in for Satinbar that tests can script.
 #[cfg(all(test, target_os = "windows"))]
 pub mod fake {
     use std::fs::File;

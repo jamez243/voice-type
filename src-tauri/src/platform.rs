@@ -113,6 +113,31 @@ pub fn init_com() {
     }
 }
 
+/// Opens a page built into the app in the user's own browser.
+pub fn open_in_browser(page: &'static str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let page = wide(page);
+        let result = unsafe {
+            ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), None, None, SW_SHOWNORMAL)
+        };
+        // Windows reports success as any value above 32.
+        if result.0 as usize > 32 {
+            Ok(())
+        } else {
+            Err("Windows could not open the page in your browser.".into())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = page;
+        Err("Opening a page needs Windows.".into())
+    }
+}
+
 pub fn foreground_hwnd() -> Option<isize> {
     #[cfg(target_os = "windows")]
     {

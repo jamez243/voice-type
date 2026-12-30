@@ -134,6 +134,12 @@ fn copy_text(text: String) -> Result<(), String> {
     platform::copy_text(&text)
 }
 
+/// Takes no address, so the settings page cannot open anything else.
+#[tauri::command]
+fn open_satinbar_page() -> Result<(), String> {
+    platform::open_in_browser(smooth::PAGE)
+}
+
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
@@ -279,6 +285,7 @@ pub fn run() {
             toggle_dictation,
             insert_into_app,
             copy_text,
+            open_satinbar_page,
             quit_app
         ])
         .run(tauri::generate_context!())

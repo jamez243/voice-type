@@ -1,4 +1,4 @@
-//! Dictation status for the Smooth taskbar pill: straight to Smooth when its
+//! Dictation status for the Satinbar taskbar pill: straight to Satinbar when its
 //! pipe is there, otherwise as quiet Windows notifications.
 //! XML building and throttling stay platform-independent so they can be tested.
 
@@ -14,7 +14,7 @@ const ERROR_FOR: Duration = Duration::from_secs(10);
 /// Windows drops a leftover status after this, even if Voice Type has quit.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const EXPIRES_AFTER: Duration = Duration::from_secs(10 * 60);
-/// How long Smooth keeps an error, about as long as it shows a notification.
+/// How long Satinbar keeps an error, about as long as it shows a notification.
 const ERROR_LINGER: Duration = Duration::from_secs(6);
 const DONE: &str = "Done";
 const LISTENING: &str = "Listening…";
@@ -96,7 +96,7 @@ pub fn transcribing_toast() -> ToastMessage {
     step_toast("Transcribing…")
 }
 
-/// Smooth keeps showing a message after it is removed, so success replaces
+/// Satinbar keeps showing a message after it is removed, so success replaces
 /// "Transcribing…" instead of only taking it away.
 pub fn done_toast() -> ToastMessage {
     step_toast(DONE)
@@ -282,15 +282,15 @@ impl Toasts for SystemToasts {
     }
 }
 
-/// Sends each dictation's status one way only: straight to Smooth, or as
-/// Windows notifications if Smooth's pipe is missing, silent or breaks.
-/// Runs on the status thread, so a slow Smooth never holds up a dictation.
+/// Sends each dictation's status one way only: straight to Satinbar, or as
+/// Windows notifications if Satinbar's pipe is missing, silent or breaks.
+/// Runs on the status thread, so a slow Satinbar never holds up a dictation.
 struct Router<T: Toasts> {
     pipe: String,
     link: Option<Link>,
     /// This dictation uses notifications.
     on_toasts: bool,
-    /// Smooth served the last dictation.
+    /// Satinbar served the last dictation.
     smooth_works: bool,
     last: Option<ToastMessage>,
     /// A notification of ours may be on screen or waiting.
@@ -327,7 +327,7 @@ impl<T: Toasts> Router<T> {
                 }
             }
             ToastCommand::Failed => {
-                // The error is already on screen. Smooth is told how long to keep it.
+                // The error is already on screen. Satinbar is told how long to keep it.
                 if let (Some(link), Some(error)) = (self.link.as_mut(), self.last.as_ref()) {
                     let sent = link.send(Message::End { text: &error.body, linger: ERROR_LINGER });
                     if let Err(reason) = sent {
@@ -362,7 +362,7 @@ impl<T: Toasts> Router<T> {
             match Link::open(&self.pipe, wire(&message), self.smooth_works) {
                 Ok(link) => {
                     if !self.smooth_works {
-                        crate::log::info("status goes straight to Smooth");
+                        crate::log::info("status goes straight to Satinbar");
                     }
                     self.smooth_works = true;
                     self.link = Some(link);
@@ -415,7 +415,7 @@ impl<T: Toasts> Router<T> {
 
     fn tick(&mut self) {
         if self.link.as_ref().is_some_and(|link| !link.alive()) {
-            self.fall_back("Smooth closed the pipe");
+            self.fall_back("Satinbar closed the pipe");
         }
         let now = Instant::now();
         if self.throttle.take_finished(now) {
@@ -724,7 +724,7 @@ mod tests {
     }
 }
 
-/// The whole status path against a stand-in for Smooth.
+/// The whole status path against a stand-in for Satinbar.
 #[cfg(all(test, target_os = "windows"))]
 mod link_tests {
     use super::*;
@@ -806,7 +806,7 @@ mod link_tests {
         status.handle(ToastCommand::Failed);
         expect(&server, &["listening Listening…", "error No transcript", "end No transcript", "(closed)"]);
         assert!(status.toasts.0.is_empty());
-        assert!(ERROR_LINGER <= Duration::from_secs(10), "Smooth caps it at 10 s");
+        assert!(ERROR_LINGER <= Duration::from_secs(10), "Satinbar caps it at 10 s");
     }
 
     #[test]
