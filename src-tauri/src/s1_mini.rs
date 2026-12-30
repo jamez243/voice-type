@@ -128,7 +128,20 @@ fn known_model(settings: &Settings) -> Option<Option<Result<String, Reason>>> {
 }
 
 fn loaded_model(settings: &Settings, timeout: Duration) -> Result<String, Reason> {
-    let models = send(client(settings, timeout)?.get(format!("{}/models", settings.endpoint)), settings)?;
+    let client = client(settings, timeout)?;
+    let list = |address: String| send(client.get(address), settings);
+    // After a few idle minutes Unsloth Studio needs 2 to 7 seconds for its full
+    // list, because it looks at every model on the disk. This one names only
+    // the loaded models and comes at once.
+    let loaded = match settings.endpoint.strip_suffix("/v1") {
+        Some(root) => list(format!("{root}/api/inference/loaded-models")),
+        None => Err("server refused"),
+    };
+    let models = match loaded {
+        Ok(models) if models["data"].is_array() => models,
+        Err(reason @ ("too slow" | "no connection")) => return Err(reason),
+        _ => list(format!("{}/models", settings.endpoint))?,
+    };
     find_loaded(&models).ok_or("S1-mini is not loaded")
 }
 
@@ -180,7 +193,7 @@ mod tests {
                 let mut sent = String::new();
                 let _ = request.as_reader().read_to_string(&mut sent);
                 seen.push(format!("{} {sent}", request.url()));
-                let body = if request.url().ends_with("/models") {
+                let body = if request.url().ends_with("models") {
                     json!({"data": [
                         {"id": "other/model", "loaded": true},
                         {"id": ID, "loaded": loaded}
@@ -220,7 +233,24 @@ mod tests {
         assert_eq!(clean(&settings, "hi", "Hi.", BUDGET), Err("S1-mini is not loaded"));
         let seen = worker.join().unwrap();
         assert_eq!(seen.len(), 1);
-        assert!(seen[0].starts_with("/v1/models"));
+        assert!(seen[0].starts_with("/api/inference/loaded-models"));
+    }
+
+    #[test]
+    fn a_server_without_the_short_list_is_asked_for_the_full_one() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let settings = Settings { endpoint: format!("http://{}/v1", server.server_addr()), api_key: String::new() };
+        let worker = std::thread::spawn(move || {
+            let first = server.recv().unwrap();
+            assert_eq!(first.url(), "/api/inference/loaded-models");
+            first.respond(tiny_http::Response::from_string("{}").with_status_code(404)).unwrap();
+            let second = server.recv().unwrap();
+            assert_eq!(second.url(), "/v1/models");
+            let list = json!({"data": [{"id": ID, "loaded": true}]}).to_string();
+            second.respond(tiny_http::Response::from_string(list)).unwrap();
+        });
+        assert_eq!(loaded_model(&settings, BUDGET).as_deref(), Ok(ID));
+        worker.join().unwrap();
     }
 
     #[test]
