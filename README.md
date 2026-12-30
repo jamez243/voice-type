@@ -1,5 +1,9 @@
 # Voice Type
 
+[![Release](https://img.shields.io/github/v/release/jamez243/voice-type)](https://github.com/jamez243/voice-type/releases/latest)
+[![Tests](https://github.com/jamez243/voice-type/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/jamez243/voice-type/actions/workflows/build-windows.yml)
+[![License: MIT](https://img.shields.io/github/license/jamez243/voice-type)](LICENSE)
+
 Voice Type types what you say into any Windows app. Hold a shortcut, talk, and let go. It fixes "um", repeated words and corrections such as "Tuesday, no, Wednesday", and lays out spoken lists.
 
 You choose who turns your voice into text and who cleans the text up: a model on your own PC, or an online service with your own key. It can run fully on your own PC. It shows its status in [Satinbar](#satinbar) (formerly Smooth) or in Windows notifications.

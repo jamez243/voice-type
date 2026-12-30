@@ -1,0 +1,39 @@
+name: Something is broken
+description: Voice Type does something wrong, or stops.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Say what you did, what you expected and what you got. A picture helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Voice Type version
+      description: Settings, or the name of the installer you ran.
+      placeholder: 1.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Press Win+R and run `winver`.
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Speech and cleanup service
+      description: What you picked in Settings for "Speech to text" and "Clean up the text".
+      placeholder: Unsloth Studio, built-in rules
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The end of `%LOCALAPPDATA%\VoiceTyper\logs\voice-typer.log`, if you have it. Read it before you paste it, and take out anything private.
+      render: text

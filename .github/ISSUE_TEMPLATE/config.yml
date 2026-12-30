@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/jamez243/voice-type/security/advisories/new
+    about: Report it here in private, not in a public issue.

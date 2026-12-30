@@ -1,0 +1,11 @@
+name: Idea
+description: Something you would like Voice Type to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: Describe the need first, then the change you have in mind.
+    validations:
+      required: true
